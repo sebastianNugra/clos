@@ -34,6 +34,23 @@ watch CLOS stop.
 CLOS starts with the Latin American keyboard layout. Use `make run KEYBOARD=us` for
 the US one, or change it at any time with the command `keyboard us`.
 
+Colors and background can be changed inside CLOS:
+
+```
+theme clay            eight themes, each one dark or light: theme ocean light
+accent ff8800         any highlight color, by name or value
+wallpaper waves orange gray
+```
+
+`theme` and `wallpaper` alone list the options. They are lost on restart, so to keep
+a look, build it into the ISO:
+
+```sh
+make run THEME=clay,light WALLPAPER=waves,orange,gray
+```
+
+![A theme with a custom wallpaper](docs/images/look-custom.png)
+
 ## What works
 
 Verified in QEMU means that `make test` boots the ISO and checks it.
@@ -49,7 +66,7 @@ Verified in QEMU means that `make test` boots the ISO and checks it.
 | System calls with bad arguments | Verified in QEMU, unit tested |
 | ELF loader that refuses damaged programs | Verified in QEMU, unit tested |
 | PS/2 keyboard, US and Latin American layouts | Verified in QEMU, unit tested |
-| Desktop with dark and light themes | Verified in QEMU, unit tested |
+| Desktop with eight themes, custom colors and five wallpapers | Verified in QEMU, unit tested |
 | Shell with editing, history and completion | Verified in QEMU, unit tested |
 | Files in memory, behind a VFS interface | Verified in QEMU, unit tested |
 | Shutdown and restart through ACPI | Verified in QEMU |

@@ -84,7 +84,6 @@ pub fn ease_out(elapsed: u64, duration: u64) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::ThemeKind;
 
     #[test]
     fn easing_covers_the_whole_range() {
@@ -97,7 +96,7 @@ mod tests {
 
     #[test]
     fn draws_on_small_screens() {
-        let theme = ThemeKind::Dark.theme();
+        let theme = &Theme::default();
         let mut pixels = vec![0; 320 * 200];
         let mut canvas = Canvas::new(&mut pixels, 320, 200, 320);
         Splash::prepare(&mut canvas, theme);

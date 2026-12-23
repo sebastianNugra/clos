@@ -1,5 +1,6 @@
 /build/
 /target/
+__pycache__/
 **/*.rs.bk
 .vscode/
 .idea/

@@ -5,6 +5,7 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
 
+use clos_core::appearance::Appearance;
 use clos_core::format::{DateTime, duration};
 use clos_core::input::Key;
 use clos_core::keyboard::Decoder;
@@ -17,7 +18,6 @@ use clos_core::system::System;
 use clos_core::terminal::{Output, Style, Terminal};
 use clos_ui::desktop::{Desktop, SystemView};
 use clos_ui::splash::Splash;
-use clos_ui::theme::ThemeKind;
 
 use crate::arch::user::Stop;
 use crate::arch::{self, power, timer};
@@ -101,7 +101,7 @@ impl Session {
     /// Prepares the desktop and fades it in over what is on screen.
     pub fn start(screen: Screen, machine: Machine, shell: Shell, mirror: bool) -> Self {
         let (width, height) = screen.size();
-        let desktop = Desktop::new(width, height, ThemeKind::default());
+        let desktop = Desktop::new(width, height, shell.appearance());
         let (columns, rows) = desktop.terminal_size();
         // The desktop is drawn off-screen while the old image stays visible.
         let old = screen.snapshot();
@@ -194,8 +194,7 @@ impl Session {
         match effect {
             Effect::None => {}
             Effect::ClearScreen => self.terminal.clear(),
-            Effect::UseDarkTheme => self.set_theme(ThemeKind::Dark),
-            Effect::UseLightTheme => self.set_theme(ThemeKind::Light),
+            Effect::UseAppearance(look) => self.set_appearance(look),
             Effect::UseLayout(layout) => self.decoder.set_layout(layout),
             Effect::Run(launch) => self.run_program(&launch),
             Effect::ShutDown => self.shut_down(),
@@ -304,16 +303,22 @@ impl Session {
             .set_input(&self.editor.text(), self.editor.cursor());
     }
 
-    fn set_theme(&mut self, theme: ThemeKind) {
-        if self.desktop.theme() == theme {
+    fn set_appearance(&mut self, look: Appearance) {
+        if self.desktop.appearance() == look {
             return;
         }
         let old = self.screen.snapshot();
         let (width, height) = self.screen.size();
-        self.desktop.set_theme(theme, width, height);
+        self.desktop.set_appearance(look, width, height);
         self.repaint();
         self.screen.fade_from(&old, FADE_MS);
-        log!("ui", "{} theme", theme.name());
+        log!(
+            "ui",
+            "{} {} theme, {} wallpaper",
+            look.palette.name,
+            look.mode.name(),
+            look.pattern.name()
+        );
     }
 
     fn shut_down(&mut self) -> ! {
@@ -328,7 +333,7 @@ impl Session {
 
     fn show_farewell(&mut self, message: &str) {
         let old = self.screen.snapshot();
-        let theme = self.desktop.theme().theme();
+        let theme = &self.desktop.theme().clone();
         let mut canvas = self.screen.canvas();
         Splash::prepare(&mut canvas, theme);
         let splash = Splash {

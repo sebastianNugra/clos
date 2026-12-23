@@ -62,6 +62,23 @@ const FACES: &[Face] = &[
     },
 ];
 
+/// Writes the linear light of each sRGB value, which needs floating point.
+fn write_linear_table(path: &std::path::Path) {
+    let values: Vec<String> = (0..=255)
+        .map(|value| {
+            let value = f64::from(value) / 255.0;
+            let linear = if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            };
+            ((linear * 65535.0).round() as u16).to_string()
+        })
+        .collect();
+    let source = format!("static LINEAR: [u16; 256] = [{}];\n", values.join(","));
+    fs::write(path, source).unwrap();
+}
+
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -117,6 +134,7 @@ fn main() {
         }
         source.push_str("] };\n");
     }
+    write_linear_table(&out.join("linear.rs"));
     fs::write(out.join("glyphs.bin"), &coverage).unwrap();
     writeln!(
         source,

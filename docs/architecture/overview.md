@@ -127,6 +127,10 @@ changed are copied to the framebuffer. Roboto and Roboto Mono are rasterised whe
 the kernel is compiled, so no font code runs inside it. The logo, the background
 and the icons are original and drawn by code, using integers only.
 
+A theme is computed from two colors, a tint and an accent. Text colors are then
+moved towards white or black until their contrast is at least 4.5 to 1, so any
+color that the operator chooses stays readable.
+
 The layout adapts to the screen: below 1000 pixels of width only the terminal is
 shown.
 

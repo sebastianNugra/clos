@@ -22,12 +22,13 @@ use alloc::boxed::Box;
 
 use boot::BootInfo;
 use checks::Check;
+use clos_core::appearance::Appearance;
 use clos_core::files::InitialFiles;
 use clos_core::keyboard::Layout;
 use clos_core::ramfs::RamFs;
 use clos_core::shell::Shell;
 use clos_ui::splash::Splash;
-use clos_ui::theme::ThemeKind;
+use clos_ui::theme::Theme;
 use display::Screen;
 use machine::Machine;
 use session::Session;
@@ -61,7 +62,8 @@ extern "C" fn kernel_main() -> ! {
     init_memory(&info);
     arch::enable_interrupts();
 
-    let mut progress = Progress::new(&info);
+    let look = appearance(&info);
+    let mut progress = Progress::new(&info, Theme::new(&look));
     // First, because everything that waits depends on the timer.
     progress.step("Testing interrupts", || required(checks::interrupts()));
     progress.step("Checking memory protection", || {
@@ -86,7 +88,7 @@ extern "C" fn kernel_main() -> ! {
     let mut shell = None;
     progress.step("Preparing files", || {
         let (files, result) = initial_files();
-        shell = Some(Shell::new(Box::new(files), layout));
+        shell = Some(Shell::new(Box::new(files), layout, look));
         result
     });
 
@@ -137,6 +139,27 @@ fn keyboard_layout(info: &BootInfo) -> Layout {
     })
 }
 
+/// Look chosen on the kernel command line, with the same words as the commands
+/// of the shell but separated by commas: `clos.theme=clay,light`.
+fn appearance(info: &BootInfo) -> Appearance {
+    let mut look = Appearance::default();
+    let words = |key: &str| {
+        info.option(key)
+            .unwrap_or("")
+            .split(',')
+            .filter(|w| !w.is_empty())
+    };
+    let results = [
+        look.set_theme(words("clos.theme")),
+        words("clos.accent").try_for_each(|word| look.set_accent(word)),
+        look.set_wallpaper(words("clos.wallpaper")),
+    ];
+    for problem in results.into_iter().filter_map(Result::err) {
+        log!("ui", "{problem}");
+    }
+    look
+}
+
 fn init_memory(info: &BootInfo) {
     memory::set_direct_map(info.hhdm_offset);
     for region in boot::memory_map() {
@@ -184,6 +207,7 @@ fn required(check: Check) -> Check {
 /// Runs the boot steps and shows them on the boot screen, if there is one.
 struct Progress {
     screen: Option<Screen>,
+    theme: Theme,
     started_ms: u64,
     done: usize,
 }
@@ -191,12 +215,12 @@ struct Progress {
 impl Progress {
     const STEPS: usize = 6;
 
-    fn new(info: &BootInfo) -> Self {
+    fn new(info: &BootInfo, theme: Theme) -> Self {
         let screen = match info.framebuffer {
             Ok(framebuffer) => {
                 log!("display", "{} x {}", framebuffer.width, framebuffer.height);
                 let mut screen = Screen::new(framebuffer);
-                Splash::prepare(&mut screen.canvas(), ThemeKind::default().theme());
+                Splash::prepare(&mut screen.canvas(), &theme);
                 screen.present_all();
                 Some(screen)
             }
@@ -207,6 +231,7 @@ impl Progress {
         };
         Self {
             screen,
+            theme,
             started_ms: timer::uptime_ms(),
             done: 0,
         }
@@ -236,7 +261,7 @@ impl Progress {
                 steps: Self::STEPS,
                 message,
             };
-            let area = splash.draw(&mut screen.canvas(), ThemeKind::default().theme());
+            let area = splash.draw(&mut screen.canvas(), &self.theme);
             screen.present(area);
         }
     }

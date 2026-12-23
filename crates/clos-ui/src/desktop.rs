@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use clos_core::appearance::Appearance;
 use clos_core::format::size;
 use clos_core::system::{Meter, Service, ServiceState};
 use clos_core::terminal::Terminal;
@@ -13,13 +14,15 @@ use crate::canvas::{Canvas, Rect};
 use crate::color::{Color, scale};
 use crate::font;
 use crate::terminal::TerminalView;
-use crate::theme::{Theme, ThemeKind};
+use crate::theme::Theme;
 
-const GAP: i32 = 20;
+const GAP: i32 = 28;
 const BAR_HEIGHT: i32 = 34;
 const HEADER_HEIGHT: i32 = 36;
 const RADIUS: i32 = 10;
 const SIDE_WIDTH: i32 = 304;
+/// Room for eight services. The rest of the column shows the wallpaper.
+const SERVICES_HEIGHT: i32 = HEADER_HEIGHT + 24 + 8 * 24;
 /// Narrower screens show the terminal only.
 const MIN_WIDTH_FOR_SIDE: i32 = 1000;
 /// Lower screens leave the services out of the system panel.
@@ -63,7 +66,12 @@ impl Layout {
         let (system_height, services) = if height >= MIN_HEIGHT_FOR_SERVICES {
             let system_height = 322;
             let y = top + system_height + GAP;
-            let services = Rect::new(side_x, y, SIDE_WIDTH, content_height - system_height - GAP);
+            let services = Rect::new(
+                side_x,
+                y,
+                SIDE_WIDTH,
+                (content_height - system_height - GAP).min(SERVICES_HEIGHT),
+            );
             (system_height, Some(services))
         } else {
             (content_height, None)
@@ -79,7 +87,8 @@ impl Layout {
 
 pub struct Desktop {
     layout: Layout,
-    theme: ThemeKind,
+    appearance: Appearance,
+    theme: Theme,
     /// The background without anything on it, to repaint translucent areas.
     wallpaper: Vec<Color>,
     terminal: TerminalView,
@@ -89,7 +98,7 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    pub fn new(width: usize, height: usize, theme: ThemeKind) -> Self {
+    pub fn new(width: usize, height: usize, appearance: Appearance) -> Self {
         let layout = Layout::new(width as i32, height as i32);
         let window = layout.window;
         let text = Rect::new(
@@ -100,7 +109,8 @@ impl Desktop {
         );
         let mut desktop = Self {
             layout,
-            theme,
+            appearance,
+            theme: Theme::new(&appearance),
             wallpaper: vec![0; width * height],
             terminal: TerminalView::new(text),
             shown: None,
@@ -115,24 +125,29 @@ impl Desktop {
         self.terminal.size()
     }
 
-    pub fn theme(&self) -> ThemeKind {
-        self.theme
+    pub fn theme(&self) -> &Theme {
+        &self.theme
     }
 
-    /// Changes the palette. The next step has to be [`draw`](Self::draw).
-    pub fn set_theme(&mut self, theme: ThemeKind, width: usize, height: usize) {
-        self.theme = theme;
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
+    /// Changes the look. The next step has to be [`draw`](Self::draw).
+    pub fn set_appearance(&mut self, appearance: Appearance, width: usize, height: usize) {
+        self.appearance = appearance;
+        self.theme = Theme::new(&appearance);
         self.paint_wallpaper(width, height);
     }
 
     fn paint_wallpaper(&mut self, width: usize, height: usize) {
         let mut canvas = Canvas::new(&mut self.wallpaper, width, height, width);
-        art::background(&mut canvas, self.theme.theme());
+        art::background(&mut canvas, self.appearance.pattern, &self.theme.wallpaper);
     }
 
     /// Paints the whole screen.
     pub fn draw(&mut self, canvas: &mut Canvas, terminal: &Terminal, view: &SystemView) {
-        let theme = self.theme.theme();
+        let theme = &self.theme.clone();
         canvas.copy_from(&self.wallpaper, canvas.bounds());
         panel(
             canvas,
@@ -161,7 +176,7 @@ impl Desktop {
         terminal: &Terminal,
         cursor_on: bool,
     ) -> Rect {
-        let theme = self.theme.theme();
+        let theme = &self.theme.clone();
         let mut damage = Rect::default();
         let scroll = terminal.scrolled_back();
         if self.shown_scroll != Some(scroll) {
@@ -188,7 +203,7 @@ impl Desktop {
         view: &SystemView,
         mut damaged: impl FnMut(Rect),
     ) {
-        let theme = self.theme.theme();
+        let theme = &self.theme.clone();
         let shown = self.shown.take();
         let shown = shown.as_ref();
         if shown.is_none_or(|old| old.clock != view.clock || old.memory != view.memory) {
@@ -414,7 +429,7 @@ mod tests {
     #[test]
     fn updates_only_touch_what_they_report() {
         let (width, height) = (1280, 800);
-        let mut desktop = Desktop::new(width, height, ThemeKind::Dark);
+        let mut desktop = Desktop::new(width, height, Appearance::default());
         let (columns, rows) = desktop.terminal_size();
         let mut terminal = Terminal::new(columns, rows);
         let mut pixels = vec![0; width * height];
@@ -443,8 +458,10 @@ mod tests {
 
     #[test]
     fn partial_updates_match_a_full_repaint() {
+        let mut look = Appearance::default();
+        look.set_theme(["clay", "light"]).unwrap();
         let (width, height) = (1280, 800);
-        let mut desktop = Desktop::new(width, height, ThemeKind::Light);
+        let mut desktop = Desktop::new(width, height, look);
         let (columns, rows) = desktop.terminal_size();
         let mut terminal = Terminal::new(columns, rows);
         let mut pixels = vec![0; width * height];

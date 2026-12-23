@@ -3,48 +3,126 @@
 //! All shapes are original and drawn by code, with integers only: the kernel
 //! runs without floating-point hardware enabled.
 
+use alloc::vec::Vec;
+
+use clos_core::appearance::Pattern;
+
 use crate::canvas::{Canvas, Rect};
 use crate::color::{Color, blend, scale};
-use crate::theme::Theme;
+use crate::theme::Wallpaper;
 
-/// Fills the whole canvas with the background of the desktop: a grid of
-/// triangles that gets more visible towards the bottom right corner.
-pub fn background(canvas: &mut Canvas, theme: &Theme) {
+/// Fills the whole canvas with the background of the desktop. Every pattern
+/// gets more visible towards the bottom right corner, away from the text.
+pub fn background(canvas: &mut Canvas, pattern: Pattern, colors: &Wallpaper) {
+    match pattern {
+        Pattern::Triangles => triangles(canvas, colors),
+        Pattern::Waves => waves(canvas, colors),
+        Pattern::Dots => dots(canvas, colors),
+        Pattern::Gradient => each_pixel(canvas, |_, _, presence| {
+            blend(colors.near, colors.far, presence)
+        }),
+        Pattern::Plain => canvas.fill(canvas.bounds(), colors.near),
+    }
+}
+
+/// Sets every pixel from its position and how close it is to the bottom right
+/// corner, from 0 to 255.
+fn each_pixel(canvas: &mut Canvas, color: impl Fn(i32, i32, u8) -> Color) {
+    let (width, height) = (canvas.width(), canvas.height());
+    canvas.rows(canvas.bounds(), |_, y, row| {
+        for (x, pixel) in (0..).zip(row) {
+            let presence = x * 150 / width + y * 105 / height;
+            *pixel = color(x, y, presence.min(255) as u8);
+        }
+    });
+}
+
+/// A grid of triangles in slightly different shades.
+fn triangles(canvas: &mut Canvas, colors: &Wallpaper) {
     /// Height of a triangle: 128 pixels in units of 1/1024 pixel.
     const CELL_BITS: u32 = 17;
     const CELL_MASK: i32 = (1 << CELL_BITS) - 1;
     const SIN_60: i32 = 887;
     const COS_60: i32 = 512;
 
-    let (width, height) = (canvas.width(), canvas.height());
-    canvas.rows(canvas.bounds(), |_, y, row| {
-        for (x, pixel) in (0..).zip(row) {
-            let presence = x * 150 / width + y * 105 / height;
-            let presence = (presence * presence / 255) as u8;
-            let mut color = blend(theme.base, theme.base_far, presence);
+    each_pixel(canvas, |x, y, presence| {
+        let presence = scale(presence, presence);
+        let mut color = blend(colors.near, colors.far, presence);
 
-            // Distance along the normals of the three families of lines. The
-            // third is the difference of the others, so the lines always meet.
-            let axes = [y * 1024, x * SIN_60 + y * COS_60, x * SIN_60 - y * COS_60];
-            let [a, b, c] = axes.map(|axis| axis >> CELL_BITS);
-            let noise = hash(a, b, c);
-            color = if noise.is_multiple_of(23) {
-                blend(color, theme.accent, scale(34, presence))
-            } else {
-                blend(color, theme.facet, scale((noise % 90) as u8, presence))
-            };
+        // Distance along the normals of the three families of lines. The
+        // third is the difference of the others, so the lines always meet.
+        let axes = [y * 1024, x * SIN_60 + y * COS_60, x * SIN_60 - y * COS_60];
+        let [a, b, c] = axes.map(|axis| axis >> CELL_BITS);
+        let noise = hash(a, b, c);
+        color = if noise.is_multiple_of(23) {
+            blend(color, colors.highlight, scale(50, presence))
+        } else {
+            blend(color, colors.shape, scale((noise % 90) as u8, presence))
+        };
 
-            let distance = axes
-                .map(|axis| axis & CELL_MASK)
-                .map(|offset| offset.min(CELL_MASK - offset))
-                .into_iter()
-                .fold(i32::MAX, i32::min);
-            if distance < 1024 {
-                let line = ((1024 - distance) * 70 / 1024) as u8;
-                color = blend(color, theme.line, scale(line, presence));
-            }
-            *pixel = color;
+        let distance = axes
+            .map(|axis| axis & CELL_MASK)
+            .map(|offset| offset.min(CELL_MASK - offset))
+            .into_iter()
+            .fold(i32::MAX, i32::min);
+        if distance < 1024 {
+            let line = ((1024 - distance) * 70 / 1024) as u8;
+            color = blend(color, colors.line, scale(line, presence));
         }
+        color
+    });
+}
+
+/// Layered hills with smooth edges.
+fn waves(canvas: &mut Canvas, colors: &Wallpaper) {
+    const LAYERS: i32 = 5;
+    let (width, height) = (canvas.width(), canvas.height());
+    // Edge of each layer for every column, in 1/256 pixel.
+    let mut edges = Vec::with_capacity((width * LAYERS) as usize);
+    for x in 0..width {
+        for layer in 0..LAYERS {
+            let turns = 1400 + 260 * layer;
+            let swell = wave(x * turns / width + 700 * layer) * (7 - layer);
+            let ripple = wave(x * turns * 2 / width + 300 * layer) * 2;
+            let middle = height * (30 + 15 * layer) * 256 / 100;
+            edges.push(middle + (swell + ripple) * height / 400);
+        }
+    }
+    each_pixel(canvas, |x, y, presence| {
+        let mut color = blend(colors.near, colors.far, presence);
+        for layer in 0..LAYERS {
+            let inside = y * 256 - edges[(x * LAYERS + layer) as usize];
+            let coverage = inside.clamp(0, 255) as u8;
+            let shade = blend(colors.shape, colors.highlight, (layer * 22) as u8);
+            color = blend(color, shade, scale(coverage, 46));
+        }
+        color
+    });
+}
+
+/// Smooth periodic curve from -1024 to 1024 with a period of 2048.
+const fn wave(position: i32) -> i32 {
+    let half = position & 1023;
+    let height = 4 * half * (1024 - half) / 1024;
+    if position & 1024 == 0 {
+        height
+    } else {
+        -height
+    }
+}
+
+/// A regular grid of small dots.
+fn dots(canvas: &mut Canvas, colors: &Wallpaper) {
+    const SPACING: i32 = 24;
+    each_pixel(canvas, |x, y, presence| {
+        let color = blend(colors.near, colors.far, presence);
+        let (dx, dy) = (x % SPACING - SPACING / 2, y % SPACING - SPACING / 2);
+        let alpha = match dx * dx + dy * dy {
+            0..=2 => 200,
+            3..=5 => 70,
+            _ => return color,
+        };
+        blend(color, colors.line, scale(alpha, 60 + presence / 2))
     });
 }
 
@@ -212,7 +290,7 @@ impl Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::ThemeKind;
+    use crate::theme::Theme;
 
     #[test]
     fn turn_grows_around_the_circle() {
@@ -253,12 +331,24 @@ mod tests {
     }
 
     #[test]
-    fn background_works_at_any_size() {
-        for (width, height) in [(1, 1), (320, 200), (1280, 800)] {
-            let mut pixels = vec![0; width * height];
-            let mut canvas = Canvas::new(&mut pixels, width, height, width);
-            background(&mut canvas, ThemeKind::Dark.theme());
-            assert!(pixels.iter().all(|&pixel| pixel != 0));
+    fn backgrounds_work_at_any_size() {
+        let colors = Theme::default().wallpaper;
+        for pattern in Pattern::ALL {
+            for (width, height) in [(1, 1), (320, 200), (1280, 800), (3840, 2160)] {
+                let mut pixels = vec![0; width * height];
+                let mut canvas = Canvas::new(&mut pixels, width, height, width);
+                background(&mut canvas, pattern, &colors);
+                assert!(pixels.iter().all(|&pixel| pixel != 0), "{pattern:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn waves_are_continuous() {
+        for position in -5000..5000 {
+            let step = wave(position + 1) - wave(position);
+            assert!(step.abs() <= 5, "at {position}");
+            assert!(wave(position).abs() <= 1024);
         }
     }
 }

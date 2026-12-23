@@ -7,6 +7,13 @@ OVMF ?= /usr/share/OVMF/OVMF_CODE_4M.fd
 
 # Keyboard layout that CLOS starts with: us or latam.
 KEYBOARD ?= latam
+# Look that CLOS starts with, as in its commands but separated by commas:
+# THEME=clay,light ACCENT=ff8800 WALLPAPER=waves,orange,gray
+THEME ?=
+ACCENT ?=
+WALLPAPER ?=
+CMDLINE := clos.keyboard=$(KEYBOARD) $(if $(THEME),clos.theme=$(THEME)) \
+	$(if $(ACCENT),clos.accent=$(ACCENT)) $(if $(WALLPAPER),clos.wallpaper=$(WALLPAPER))
 
 CARGO_TARGET_DIR ?= $(CURDIR)/target
 export CARGO_TARGET_DIR
@@ -30,6 +37,7 @@ UEFI_FLAGS := -drive if=pflash,unit=0,format=raw,readonly=on,file=$(OVMF)
 help:
 	@echo "make iso       build $(ISO)"
 	@echo "               (KEYBOARD=us or latam, now $(KEYBOARD))"
+	@echo "               (THEME=clay,light WALLPAPER=waves,orange,gray ACCENT=ff8800)"
 	@echo "make run       boot the ISO in QEMU with UEFI"
 	@echo "make run-bios  boot the ISO in QEMU with BIOS"
 	@echo "make test      unit tests, then boot tests in QEMU"
@@ -49,7 +57,7 @@ build/limine/.version: scripts/fetch-limine.sh
 	sh scripts/fetch-limine.sh
 
 iso: kernel programs build/limine/.version
-	sh scripts/make-iso.sh $(KERNEL) $(PROGRAMS) $(ISO) clos.keyboard=$(KEYBOARD)
+	sh scripts/make-iso.sh $(KERNEL) $(PROGRAMS) $(ISO) "$(strip $(CMDLINE))"
 
 run: iso
 	$(QEMU) $(QEMU_FLAGS) $(UEFI_FLAGS) -cdrom $(ISO)

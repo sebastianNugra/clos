@@ -119,12 +119,11 @@ fn fingerprint(cells: &[Cell], cursor: Option<Cursor>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::ThemeKind;
     use clos_core::terminal::{Output, Style};
 
     #[test]
     fn only_changed_rows_are_repainted() {
-        let theme = ThemeKind::Dark.theme();
+        let theme = &Theme::default();
         let mut pixels = vec![0; 200 * 100];
         let mut canvas = Canvas::new(&mut pixels, 200, 100, 200);
         let mut view = TerminalView::new(Rect::new(0, 0, 200, 100));

@@ -6,10 +6,10 @@
 use crate::art;
 use crate::canvas::Canvas;
 use crate::font::{self, Font};
-use crate::theme::ThemeKind;
+use crate::theme::Theme;
 
 pub fn draw(canvas: &mut Canvas, title: &str, message: &str, details: &str) {
-    let theme = ThemeKind::Dark.theme();
+    let theme = Theme::default();
     canvas.fill(canvas.bounds(), theme.base);
     let width = (canvas.width() - 80).min(760);
     let x = (canvas.width() - width) / 2;

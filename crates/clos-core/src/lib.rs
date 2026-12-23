@@ -9,6 +9,7 @@
 extern crate alloc;
 
 pub mod acpi;
+pub mod appearance;
 pub mod assistant;
 pub mod elf;
 pub mod files;

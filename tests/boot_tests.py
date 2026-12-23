@@ -255,6 +255,38 @@ def editing(vm):
     vm.screenshot("desktop-light")
 
 
+@boot_test("appearance", cmdline="clos.mirror")
+def appearance(vm):
+    vm.wait_for_desktop()
+    for name, *commands in (
+        ("clay", "theme clay"),
+        ("graphite-waves", "theme graphite", "wallpaper waves"),
+        ("custom", "theme orange", "wallpaper gradient orange gray"),
+        ("ocean-light-dots", "theme ocean light", "wallpaper default", "wallpaper dots"),
+    ):
+        vm.run("clear")
+        for command in commands:
+            vm.run(command, "wallpaper\n")
+        vm.run("theme", "(current)", "Example")
+        time.sleep(0.5)
+        vm.screenshot(f"look-{name}")
+    vm.run("theme codex dark", "graphite dark theme")
+    vm.run("accent #f80", "wallpaper\n")
+    vm.run("wallpaper mauve", "not a color")
+    vm.run("theme nothing", "no theme called")
+
+
+@boot_test(
+    "appearance-boot",
+    cmdline="clos.theme=claude,light clos.accent=nonsense clos.wallpaper=waves,naranja,gris",
+)
+def appearance_boot(vm):
+    vm.expect("nonsense is not a color", BOOT_TIMEOUT)
+    vm.wait_for_desktop()
+    time.sleep(0.5)
+    vm.screenshot("look-boot")
+
+
 @boot_test("shutdown-uefi", cmdline="clos.mirror")
 def shutdown(vm):
     vm.wait_for_desktop()

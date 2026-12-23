@@ -9,6 +9,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::appearance::{Appearance, COLORS, PALETTES, Pattern};
 use crate::assistant::{Assistant, Cancel, KeywordProvider, Refusal, State, TOOLS, ToolId};
 use crate::files::PROGRAMS;
 use crate::format::{DateTime, duration, size};
@@ -24,8 +25,7 @@ use crate::vfs::{FileSystem, FsError, NodeKind, Path};
 pub enum Effect {
     None,
     ClearScreen,
-    UseDarkTheme,
-    UseLightTheme,
+    UseAppearance(Appearance),
     UseLayout(Layout),
     /// Afterwards, the kernel calls [`Shell::program_ended`].
     Run(Launch),
@@ -100,7 +100,9 @@ static COMMANDS: &[Command] = commands! {
     "run", "run <program> [text]", "Run a program in user mode", RunPrograms => Shell::run;
     "echo", "echo [text]", "Print text", UseTerminal => Shell::echo;
     "clear", "clear", "Clear the terminal", ChangePreferences => Shell::clear;
-    "theme", "theme <dark|light>", "Change the colors", ChangePreferences => Shell::theme;
+    "theme", "theme [names]", "Show or change the colors", ChangePreferences => Shell::theme;
+    "accent", "accent <color>", "Change the highlight color", ChangePreferences => Shell::accent;
+    "wallpaper", "wallpaper [options]", "Show or change the background", ChangePreferences => Shell::wallpaper;
     "keyboard", "keyboard [us|latam]", "Show or change the keyboard layout", ChangePreferences => Shell::keyboard;
     "ai", "ai [on|off|lock]", "Control the assistant interface", ControlAssistant => Shell::ai;
     "ask", "ask <request>", "Send a request to the assistant", ControlAssistant => Shell::ask;
@@ -114,24 +116,30 @@ pub struct Shell {
     audit: AuditLog,
     assistant: Assistant,
     layout: Layout,
+    appearance: Appearance,
     /// Operation that waits for the operator's confirmation.
     pending: Option<PowerAction>,
 }
 
 impl Shell {
-    pub fn new(storage: Box<dyn FileSystem>, layout: Layout) -> Self {
+    pub fn new(storage: Box<dyn FileSystem>, layout: Layout, appearance: Appearance) -> Self {
         Self {
             storage,
             directory: Path::root(),
             audit: AuditLog::new(),
             assistant: Assistant::new(Box::new(KeywordProvider)),
             layout,
+            appearance,
             pending: None,
         }
     }
 
     pub fn keyboard_layout(&self) -> Layout {
         self.layout
+    }
+
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
     }
 
     pub fn greet(&self, out: &mut dyn Output) {
@@ -717,12 +725,69 @@ impl Shell {
         Ok(Effect::ClearScreen)
     }
 
-    fn theme(&mut self, args: &[String], _: &dyn System, _: &mut dyn Output) -> CommandResult {
-        match args {
-            [name] if name == "dark" => Ok(Effect::UseDarkTheme),
-            [name] if name == "light" => Ok(Effect::UseLightTheme),
-            _ => Err(Failure::Usage),
+    fn theme(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+        if args.is_empty() {
+            for palette in PALETTES {
+                let current = palette == self.appearance.palette;
+                let style = if current { Style::Accent } else { Style::Text };
+                out.write(style, &format!("  {:<12}", palette.name));
+                let note = if current { " (current)" } else { "" };
+                out.line(Style::Dim, &format!("{}{note}", palette.description));
+            }
+            let mode = self.appearance.mode.name();
+            out.line(
+                Style::Dim,
+                &format!("Each one can be dark or light, now {mode}. Example: theme clay light"),
+            );
+            return Ok(Effect::None);
         }
+        self.appearance
+            .set_theme(args.iter().map(String::as_str))
+            .map_err(Failure::Message)?;
+        Ok(Effect::UseAppearance(self.appearance))
+    }
+
+    fn accent(&mut self, args: &[String], _: &dyn System, _: &mut dyn Output) -> CommandResult {
+        let [color] = args else {
+            return Err(Failure::Usage);
+        };
+        self.appearance
+            .set_accent(color)
+            .map_err(Failure::Message)?;
+        Ok(Effect::UseAppearance(self.appearance))
+    }
+
+    fn wallpaper(
+        &mut self,
+        args: &[String],
+        _: &dyn System,
+        out: &mut dyn Output,
+    ) -> CommandResult {
+        if args.is_empty() {
+            let mut patterns = String::new();
+            for pattern in Pattern::ALL {
+                let current = pattern == self.appearance.pattern;
+                let note = if current { " (current)" } else { "" };
+                patterns.push_str(&format!("{}{note}  ", pattern.name()));
+            }
+            field(out, "Patterns", patterns.trim_end());
+            let names: Vec<&str> = COLORS.iter().map(|(name, _, _)| *name).collect();
+            field(out, "Colors", &names.join(" "));
+            field(out, "", "or any value like ff8800");
+            out.line(
+                Style::Dim,
+                "Combine a pattern and up to two colors. Example: wallpaper waves orange gray",
+            );
+            out.line(
+                Style::Dim,
+                "wallpaper default goes back to the theme's own.",
+            );
+            return Ok(Effect::None);
+        }
+        self.appearance
+            .set_wallpaper(args.iter().map(String::as_str))
+            .map_err(Failure::Message)?;
+        Ok(Effect::UseAppearance(self.appearance))
     }
 
     fn keyboard(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
@@ -1008,7 +1073,7 @@ mod tests {
         let mut files = InitialFiles::new("0.2.0");
         files.add_program("hello", b"image").unwrap();
         files.add_program("probe", b"other").unwrap();
-        Shell::new(Box::new(files.finish()), Layout::Us)
+        Shell::new(Box::new(files.finish()), Layout::Us, Appearance::default())
     }
 
     #[test]
@@ -1185,9 +1250,21 @@ mod tests {
     fn effects_are_left_to_the_kernel() {
         let mut shell = shell();
         assert_eq!(run(&mut shell, "clear").0, Effect::ClearScreen);
-        assert_eq!(run(&mut shell, "theme light").0, Effect::UseLightTheme);
-        assert_eq!(run(&mut shell, "theme dark").0, Effect::UseDarkTheme);
-        assert!(output(&mut shell, "theme blue").contains("Usage"));
+        let look = |shell: &mut Shell, line: &str| match run(shell, line).0 {
+            Effect::UseAppearance(look) => look,
+            other => panic!("{line}: {other:?}"),
+        };
+        assert_eq!(look(&mut shell, "theme clay light").palette.name, "clay");
+        assert_eq!(look(&mut shell, "accent #123456").accent, Some(0x123456));
+        assert_eq!(
+            look(&mut shell, "wallpaper waves naranja gris").pattern,
+            Pattern::Waves
+        );
+        assert!(output(&mut shell, "theme").contains("graphite"));
+        assert!(output(&mut shell, "wallpaper").contains("waves (current)"));
+        assert!(output(&mut shell, "accent").contains("Usage"));
+        assert!(output(&mut shell, "wallpaper mauve").contains("not a color"));
+        assert!(output(&mut shell, "theme blue").contains("no theme"));
     }
 
     #[test]

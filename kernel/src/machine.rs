@@ -37,11 +37,7 @@ impl Machine {
                     Ok(screen) => format!("{} × {}", screen.width, screen.height),
                     Err(_) => "none".to_string(),
                 },
-                keyboard: if keyboard_works {
-                    "PS/2, US layout"
-                } else {
-                    "not found"
-                },
+                keyboard: keyboard_works.then_some("PS/2"),
             },
             boot_timestamp: boot.boot_timestamp,
             regions,

@@ -6,6 +6,7 @@ use alloc::string::String;
 
 use clos_core::format::{DateTime, duration};
 use clos_core::input::Key;
+use clos_core::keyboard::Decoder;
 use clos_core::line::{LineEditor, LineEvent};
 use clos_core::shell::{Effect, Shell};
 use clos_core::system::System;
@@ -16,7 +17,7 @@ use clos_ui::theme::ThemeKind;
 
 use crate::arch::{self, power, timer};
 use crate::display::Screen;
-use crate::drivers::keyboard::{self, Keyboard};
+use crate::drivers::keyboard;
 use crate::log;
 use crate::machine::Machine;
 use crate::serial;
@@ -32,7 +33,7 @@ pub struct Session {
     terminal: Terminal,
     editor: LineEditor,
     shell: Shell,
-    keyboard: Keyboard,
+    decoder: Decoder,
     /// Copies the terminal to the serial log, for automated tests.
     mirror: bool,
     last_key_ms: u64,
@@ -69,8 +70,8 @@ impl Session {
             desktop,
             terminal: Terminal::new(columns, rows),
             editor: LineEditor::new(),
+            decoder: Decoder::new(shell.keyboard_layout()),
             shell,
-            keyboard: Keyboard::new(),
             mirror,
             last_key_ms: timer::uptime_ms(),
             next_refresh_ms: 0,
@@ -87,12 +88,17 @@ impl Session {
 
     pub fn run(mut self) -> ! {
         loop {
-            while let Some(key) = self.keyboard.next_key() {
+            while let Some(key) = self.next_key() {
                 self.on_key(key);
             }
             self.refresh();
             arch::wait_for_interrupt(keyboard::has_input);
         }
+    }
+
+    fn next_key(&mut self) -> Option<Key> {
+        self.decoder
+            .next_key(core::iter::from_fn(keyboard::next_scancode))
     }
 
     fn shell_and_output(&mut self) -> (&mut Shell, Printer<'_>) {
@@ -148,6 +154,7 @@ impl Session {
             Effect::ClearScreen => self.terminal.clear(),
             Effect::UseDarkTheme => self.set_theme(ThemeKind::Dark),
             Effect::UseLightTheme => self.set_theme(ThemeKind::Light),
+            Effect::UseLayout(layout) => self.decoder.set_layout(layout),
             Effect::ShutDown => self.shut_down(),
             Effect::Restart => {
                 self.show_farewell("Restarting");

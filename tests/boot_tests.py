@@ -102,7 +102,7 @@ class Machine:
                 self.events.append(message)
 
     def log(self):
-        return self.log_path.read_text(errors="replace").replace("\r", "")
+        return self.log_path.read_text("utf-8", errors="replace").replace("\r", "")
 
     def expect(self, text, timeout=10):
         """Waits until `text` appears in the log after the last match."""
@@ -282,6 +282,43 @@ def clock(vm):
     guest, host = guest_end - guest_start, host_end - host_start
     if abs(guest - host) > host * 0.05:
         raise Failure(f"{host:.2f} s passed, but the kernel counted {guest:.2f} s")
+
+
+@boot_test("keyboard-latam", cmdline="clos.mirror clos.keyboard=latam")
+def keyboard_latam(vm):
+    """Presses physical keys, named after their position on a US keyboard."""
+    vm.wait_for_desktop()
+    vm.run("info", "PS/2, Latin American layout")
+    vm.type("echo ")
+    for keys in (
+        ["shift", "7"],
+        ["slash"],
+        ["semicolon"],
+        ["shift", "semicolon"],
+        ["bracket_left"],
+        ["a"],
+        ["shift", "bracket_left"],
+        ["u"],
+        ["alt_r", "q"],
+        ["less"],
+        ["equal"],
+    ):
+        vm.press(*keys)
+    vm.press("ret")
+    vm.expect("echo /-ñÑáü@<¿\n/-ñÑáü@<¿\n")
+    vm.screenshot("keyboard-latam")
+    vm.run("keyboard us", "US layout")
+    vm.type("echo ")
+    for keys in (["shift", "7"], ["slash"], ["semicolon"], ["ret"]):
+        vm.press(*keys)
+    vm.expect("echo &/;\n&/;\n")
+    vm.run("keyboard latam", "Latin American layout")
+
+
+@boot_test("keyboard-unknown", cmdline="clos.keyboard=klingon", uefi=False)
+def keyboard_unknown(vm):
+    vm.expect("unknown keyboard layout: klingon", BOOT_TIMEOUT)
+    vm.wait_for_desktop()
 
 
 @boot_test("no-keyboard", machine="q35,i8042=off")

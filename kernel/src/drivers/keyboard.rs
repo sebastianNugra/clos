@@ -1,12 +1,9 @@
 //! PS/2 keyboard behind the i8042 controller.
 //!
-//! The interrupt handler only stores raw scancodes. Decoding happens in the
-//! main loop, through [`Keyboard::next_key`].
+//! The interrupt handler only stores raw scancodes. The main loop decodes them
+//! with [`clos_core::keyboard`].
 
-use clos_core::input::Key;
 use clos_core::queue::ByteQueue;
-use pc_keyboard::layouts::Us104Key;
-use pc_keyboard::{DecodedKey, HandleControl, KeyCode, PS2Keyboard, ScancodeSet1};
 use x86_64::instructions::port::Port;
 
 const DATA: u16 = 0x60;
@@ -149,61 +146,7 @@ pub fn has_input() -> bool {
     !SCANCODES.is_empty()
 }
 
-/// Turns scancodes into key presses, keeping track of the modifier keys.
-pub struct Keyboard {
-    decoder: PS2Keyboard<Us104Key, ScancodeSet1>,
-}
-
-impl Keyboard {
-    pub const fn new() -> Self {
-        Self {
-            decoder: PS2Keyboard::new(
-                ScancodeSet1::new(),
-                Us104Key,
-                HandleControl::MapLettersToUnicode,
-            ),
-        }
-    }
-
-    /// Next key press, or `None` once the queue is empty.
-    pub fn next_key(&mut self) -> Option<Key> {
-        while let Some(byte) = SCANCODES.pop() {
-            // Unknown scancodes are not an error worth reporting: keyboards
-            // have plenty of keys that CLOS does not use.
-            let Ok(Some(event)) = self.decoder.add_byte(byte) else {
-                continue;
-            };
-            if let Some(key) = self.decoder.process_keyevent(event).and_then(translate) {
-                return Some(key);
-            }
-        }
-        None
-    }
-}
-
-fn translate(key: DecodedKey) -> Option<Key> {
-    Some(match key {
-        DecodedKey::Unicode('\n' | '\r') => Key::Enter,
-        DecodedKey::Unicode('\u{8}') => Key::Backspace,
-        DecodedKey::Unicode('\u{7f}') => Key::Delete,
-        DecodedKey::Unicode('\t') => Key::Tab,
-        DecodedKey::Unicode('\u{1b}') => Key::Escape,
-        DecodedKey::Unicode(control @ '\u{1}'..='\u{1a}') => {
-            Key::Control(char::from(control as u8 - 1 + b'a'))
-        }
-        DecodedKey::Unicode(character) if !character.is_control() => Key::Character(character),
-        DecodedKey::Unicode(_) => return None,
-        DecodedKey::RawKey(code) => match code {
-            KeyCode::ArrowLeft => Key::Left,
-            KeyCode::ArrowRight => Key::Right,
-            KeyCode::ArrowUp => Key::Up,
-            KeyCode::ArrowDown => Key::Down,
-            KeyCode::Home => Key::Home,
-            KeyCode::End => Key::End,
-            KeyCode::PageUp => Key::PageUp,
-            KeyCode::PageDown => Key::PageDown,
-            KeyCode::Delete => Key::Delete,
-            _ => return None,
-        },
-    })
+/// Oldest scancode that has not been decoded yet.
+pub fn next_scancode() -> Option<u8> {
+    SCANCODES.pop()
 }

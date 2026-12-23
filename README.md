@@ -28,6 +28,9 @@ make run-bios   # the same with BIOS
 
 The ISO ends up in `build/clos.iso`. Type `help` inside CLOS to see its commands.
 
+CLOS starts with the Latin American keyboard layout. Use `make run KEYBOARD=us` for
+the US one, or change it at any time with the command `keyboard us`.
+
 ## What works
 
 Verified in QEMU means that `make test` boots the ISO and checks it.
@@ -38,7 +41,7 @@ Verified in QEMU means that `make test` boots the ISO and checks it.
 | Serial log, exceptions, timer, crash screen | Verified in QEMU |
 | Physical frame allocator and kernel heap | Verified in QEMU, unit tested |
 | Read-only code, non-executable data, stack guard page | Verified in QEMU by provoking each fault |
-| PS/2 keyboard, US layout | Verified in QEMU |
+| PS/2 keyboard, US and Latin American layouts | Verified in QEMU, unit tested |
 | Desktop with dark and light themes | Verified in QEMU, unit tested |
 | Shell with editing, history and completion | Verified in QEMU, unit tested |
 | Files in memory, behind a VFS interface | Verified in QEMU, unit tested |

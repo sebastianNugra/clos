@@ -39,7 +39,7 @@ CLOS will keep working without an assistant, a key or a connection.
 
 ## Smaller improvements
 
-- More keyboard layouts, starting with Spanish and Latin American
+- More keyboard layouts, starting with the one of Spain
 - Mouse and USB keyboard
 - Tests on physical hardware
 - Kernel address randomisation

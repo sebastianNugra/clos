@@ -13,7 +13,8 @@ pub struct SystemInfo {
     pub firmware: &'static str,
     pub bootloader: String,
     pub display: String,
-    pub keyboard: &'static str,
+    /// Kind of keyboard, if one was found.
+    pub keyboard: Option<&'static str>,
 }
 
 /// A resource with a limited amount, in bytes.

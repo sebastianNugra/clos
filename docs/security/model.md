@@ -23,7 +23,7 @@ each subject may do. Whatever is not listed is denied.
 | Capability | Operator | Assistant |
 | --- | --- | --- |
 | Read system information, read files | Allowed | Allowed |
-| Change files, change appearance, control the assistant | Allowed | Denied |
+| Change files, change preferences, control the assistant | Allowed | Denied |
 | Control power | After typing `yes` | Denied |
 | Change the policy, access hardware directly | Denied | Denied |
 

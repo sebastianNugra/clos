@@ -13,6 +13,7 @@ pub mod assistant;
 pub mod format;
 pub mod frames;
 pub mod input;
+pub mod keyboard;
 pub mod line;
 pub mod queue;
 pub mod ramfs;

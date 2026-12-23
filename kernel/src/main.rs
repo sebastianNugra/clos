@@ -19,6 +19,7 @@ mod session;
 
 use boot::BootInfo;
 use checks::Check;
+use clos_core::keyboard::Layout;
 use clos_core::shell::Shell;
 use clos_ui::splash::Splash;
 use clos_ui::theme::ThemeKind;
@@ -76,9 +77,10 @@ extern "C" fn kernel_main() -> ! {
             keyboard::KeyboardError::NoKeyboard => "no PS/2 keyboard",
         })
     });
+    let layout = keyboard_layout(&info);
     let mut shell = None;
     progress.step("Preparing files", || {
-        shell = Some(Shell::new(env!("CARGO_PKG_VERSION")));
+        shell = Some(Shell::new(env!("CARGO_PKG_VERSION"), layout));
         Ok(())
     });
 
@@ -96,6 +98,17 @@ extern "C" fn kernel_main() -> ! {
         checks::provoke(fault);
     }
     session.run()
+}
+
+/// Layout chosen with `clos.keyboard=` on the kernel command line.
+fn keyboard_layout(info: &BootInfo) -> Layout {
+    let Some(name) = info.option("clos.keyboard") else {
+        return Layout::default();
+    };
+    Layout::from_name(name).unwrap_or_else(|| {
+        log!("input", "unknown keyboard layout: {name}");
+        Layout::default()
+    })
 }
 
 fn init_memory(info: &BootInfo) {

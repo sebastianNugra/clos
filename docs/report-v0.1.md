@@ -58,8 +58,8 @@ qemu-system-x86_64 -machine q35 -m 512M -cdrom build/clos.iso
 | Shell commands | Yes, their output is checked |
 | Panics do not fail silently | Yes, six provoked faults are reported on screen and serial port |
 
-89 of 89 unit tests and 18 of 18 boot tests pass. The boot tests cover commands,
-editing, shutdown, restart, clock accuracy, a machine without keyboard, without
+99 of 99 unit tests and 20 of 20 boot tests pass. The boot tests cover commands,
+editing, keyboard layouts, shutdown, restart, clock accuracy, a machine without keyboard, without
 display, with little and too little memory, with memory above 4 GiB, and faults.
 
 | Boot | Crash screen |
@@ -77,9 +77,9 @@ contained the path of the developer's home folder, which the build now prevents.
 ## 8. Implemented
 
 Boot, serial log, exceptions, interrupts, timer, frame allocator, heap, memory
-protection for the kernel, PS/2 keyboard, ACPI shutdown and restart, renderer,
-desktop with two themes, boot and crash screens, shell with 24 commands, in-memory
-files, permission policy and audit log.
+protection for the kernel, PS/2 keyboard with US and Latin American layouts, ACPI
+shutdown and restart, renderer, desktop with two themes, boot and crash screens,
+shell with 25 commands, in-memory files, permission policy and audit log.
 
 ## 9. Partially implemented
 
@@ -96,7 +96,8 @@ provider.
 
 ## 11. Known limitations
 
-- The keyboard layout is always US.
+- There are two keyboard layouts, US and Latin American. The choice made with the
+  `keyboard` command is lost on restart.
 - The clock shows UTC, taken from the machine's clock at boot.
 - The display needs 32 bits per pixel. Without a usable one, CLOS boots and logs,
   but offers no session.
@@ -119,7 +120,7 @@ of memory and a screen of 1280×800.
 | Measurement | Value |
 | --- | --- |
 | ISO | 5.8 MiB, mostly Limine |
-| Kernel code and constants | 333 KiB |
+| Kernel code and constants | 334 KiB |
 | Physical memory in use at the desktop | 27 MiB, reserved for the heap |
 | Heap in use at the desktop | 7.8 MiB, mostly screen buffers |
 | Kernel start to desktop | 1.9 s, of which 1.3 s are the visible boot steps |

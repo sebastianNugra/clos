@@ -72,8 +72,8 @@ lock-free queue.
 
 ## Session
 
-There is one flow of execution. The main loop decodes the queued keys, passes
-them to the line editor and the shell, updates what changed on screen, and then
+There is one flow of execution. The main loop decodes the queued scancodes with
+the chosen keyboard layout, including dead keys for accents, passes the keys to the line editor and the shell, updates what changed on screen, and then
 sleeps until the next interrupt.
 
 Shell commands never touch hardware. A command that needs the kernel returns an

@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 
 use crate::assistant::{Assistant, Cancel, KeywordProvider, Refusal, State, TOOLS, ToolId};
 use crate::format::{DateTime, duration, size};
+use crate::keyboard::Layout;
 use crate::ramfs::RamFs;
 use crate::security::{AuditLog, Capability, Decision, Outcome, Subject, decide};
 use crate::system::{Service, ServiceState, System};
@@ -26,6 +27,7 @@ pub enum Effect {
     ClearScreen,
     UseDarkTheme,
     UseLightTheme,
+    UseLayout(Layout),
     ShutDown,
     Restart,
 }
@@ -95,8 +97,9 @@ static COMMANDS: &[Command] = commands! {
     "mkdir", "mkdir <path>", "Create a directory", WriteFiles => Shell::mkdir;
     "rm", "rm <path>", "Remove a file or an empty directory", WriteFiles => Shell::rm;
     "echo", "echo [text]", "Print text", ReadSystemInfo => Shell::echo;
-    "clear", "clear", "Clear the terminal", ChangeAppearance => Shell::clear;
-    "theme", "theme <dark|light>", "Change the colors", ChangeAppearance => Shell::theme;
+    "clear", "clear", "Clear the terminal", ChangePreferences => Shell::clear;
+    "theme", "theme <dark|light>", "Change the colors", ChangePreferences => Shell::theme;
+    "keyboard", "keyboard [us|latam]", "Show or change the keyboard layout", ChangePreferences => Shell::keyboard;
     "ai", "ai [on|off|lock]", "Control the assistant interface", ControlAssistant => Shell::ai;
     "ask", "ask <request>", "Send a request to the assistant", ControlAssistant => Shell::ask;
     "reboot", "reboot", "Restart the machine", ControlPower => Shell::reboot;
@@ -108,20 +111,26 @@ pub struct Shell {
     directory: Path,
     audit: AuditLog,
     assistant: Assistant,
+    layout: Layout,
     /// Operation that waits for the operator's confirmation.
     pending: Option<PowerAction>,
 }
 
 impl Shell {
     /// Creates a shell with a fresh in-memory filesystem.
-    pub fn new(version: &str) -> Self {
+    pub fn new(version: &str, layout: Layout) -> Self {
         Self {
             storage: Box::new(initial_files(version)),
             directory: Path::root(),
             audit: AuditLog::new(),
             assistant: Assistant::new(Box::new(KeywordProvider)),
+            layout,
             pending: None,
         }
+    }
+
+    pub fn keyboard_layout(&self) -> Layout {
+        self.layout
     }
 
     pub fn greet(&self, out: &mut dyn Output) {
@@ -352,6 +361,10 @@ impl Shell {
             size(usage.used as u64),
             size(usage.capacity as u64),
         );
+        let keyboard = match info.keyboard {
+            Some(kind) => format!("{kind}, {} layout", self.layout.description()),
+            None => "not found".to_string(),
+        };
         for (label, value) in [
             ("Kernel", format!("CLOS {}, x86_64", info.version)),
             ("CPU", info.cpu.clone()),
@@ -364,7 +377,7 @@ impl Shell {
             ("Firmware", info.firmware.to_string()),
             ("Bootloader", info.bootloader.clone()),
             ("Display", info.display.clone()),
-            ("Keyboard", info.keyboard.to_string()),
+            ("Keyboard", keyboard),
             ("Memory", size(system.memory().physical.total)),
             ("Storage", storage),
         ] {
@@ -632,6 +645,22 @@ impl Shell {
             [name] if name == "light" => Ok(Effect::UseLightTheme),
             _ => Err(Failure::Usage),
         }
+    }
+
+    fn keyboard(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+        let effect = match args {
+            [] => Effect::None,
+            [name] => {
+                self.layout = Layout::from_name(name).ok_or(Failure::Usage)?;
+                Effect::UseLayout(self.layout)
+            }
+            _ => return Err(Failure::Usage),
+        };
+        out.line(
+            Style::Text,
+            &format!("{} layout", self.layout.description()),
+        );
+        Ok(effect)
     }
 
     // Commands about the assistant.
@@ -919,7 +948,7 @@ mod tests {
     }
 
     fn shell() -> Shell {
-        Shell::new("0.1.0")
+        Shell::new("0.1.0", Layout::Us)
     }
 
     #[test]
@@ -1095,5 +1124,17 @@ mod tests {
         assert_eq!(run(&mut shell, "theme light").0, Effect::UseLightTheme);
         assert_eq!(run(&mut shell, "theme dark").0, Effect::UseDarkTheme);
         assert!(output(&mut shell, "theme blue").contains("Usage"));
+    }
+
+    #[test]
+    fn keyboard_layout_can_be_changed() {
+        let mut shell = shell();
+        assert_eq!(output(&mut shell, "keyboard"), "US layout\n");
+        let (effect, text) = run(&mut shell, "keyboard latam");
+        assert_eq!(effect, Effect::UseLayout(Layout::LatinAmerican));
+        assert_eq!(text, "Latin American layout\n");
+        assert_eq!(output(&mut shell, "keyboard"), text);
+        assert!(output(&mut shell, "keyboard dvorak").contains("Usage"));
+        assert_eq!(shell.keyboard_layout(), Layout::LatinAmerican);
     }
 }

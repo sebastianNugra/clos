@@ -46,6 +46,7 @@ third argument of `scripts/make-iso.sh` sets it:
 
 | Word | Effect |
 | --- | --- |
+| `clos.keyboard=<layout>` | Layout to start with: `us`, the default of the kernel, or `latam`, the default of the Makefile |
 | `clos.mirror` | Copies the terminal, including what is typed, to the serial log |
 | `clos.test=<fault>` | Provokes a fault once the desktop is ready: `panic`, `page-fault`, `write-code`, `execute-data`, `stack-overflow` or `invalid-opcode` |
 

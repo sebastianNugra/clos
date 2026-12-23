@@ -5,6 +5,9 @@ QEMU ?= qemu-system-x86_64
 PYTHON ?= python3
 OVMF ?= /usr/share/OVMF/OVMF_CODE_4M.fd
 
+# Keyboard layout that CLOS starts with: us or latam.
+KEYBOARD ?= latam
+
 CARGO_TARGET_DIR ?= $(CURDIR)/target
 export CARGO_TARGET_DIR
 
@@ -24,6 +27,7 @@ UEFI_FLAGS := -drive if=pflash,unit=0,format=raw,readonly=on,file=$(OVMF)
 
 help:
 	@echo "make iso       build $(ISO)"
+	@echo "               (KEYBOARD=us or latam, now $(KEYBOARD))"
 	@echo "make run       boot the ISO in QEMU with UEFI"
 	@echo "make run-bios  boot the ISO in QEMU with BIOS"
 	@echo "make test      unit tests, then boot tests in QEMU"
@@ -37,7 +41,7 @@ build/limine/.version: scripts/fetch-limine.sh
 	sh scripts/fetch-limine.sh
 
 iso: kernel build/limine/.version
-	sh scripts/make-iso.sh $(KERNEL) $(ISO)
+	sh scripts/make-iso.sh $(KERNEL) $(ISO) clos.keyboard=$(KEYBOARD)
 
 run: iso
 	$(QEMU) $(QEMU_FLAGS) $(UEFI_FLAGS) -cdrom $(ISO)

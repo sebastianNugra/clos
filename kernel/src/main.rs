@@ -8,19 +8,36 @@ extern crate alloc;
 
 mod arch;
 mod boot;
+mod checks;
 mod display;
 mod drivers;
+mod machine;
 mod memory;
 mod panic;
 mod serial;
+mod session;
 
 use boot::BootInfo;
+use checks::Check;
+use clos_core::shell::Shell;
+use clos_ui::splash::Splash;
+use clos_ui::theme::ThemeKind;
+use display::Screen;
+use machine::Machine;
+use session::Session;
+
+use crate::arch::{power, timer};
+use crate::drivers::keyboard;
+
+/// Heap for everything except the screen buffers.
+const BASE_HEAP: usize = 16 * 1024 * 1024;
+/// How long each boot step stays on screen, so that it can be read.
+const STEP_MS: u64 = 220;
 
 /// Called by the entry stub on the kernel's own stack.
 extern "C" fn kernel_main() -> ! {
     serial::init();
     log!("boot", "CLOS {} is starting", env!("CARGO_PKG_VERSION"));
-
     let info = match BootInfo::collect() {
         Ok(info) => info,
         Err(error) => panic!("unusable boot information: {error:?}"),
@@ -32,11 +49,51 @@ extern "C" fn kernel_main() -> ! {
         info.bootloader_version,
         info.firmware.name()
     );
-
     // SAFETY: first and only call, with interrupts disabled since boot.
     unsafe { arch::init() };
     log!("cpu", "{}", arch::cpu::brand().as_str());
+    init_memory(&info);
+    arch::enable_interrupts();
 
+    let mut progress = Progress::new(&info);
+    // First, because everything that waits depends on the timer.
+    progress.step("Testing interrupts", || required(checks::interrupts()));
+    progress.step("Checking memory protection", || required(checks::memory_protection()));
+    progress.step("Testing memory", || required(checks::memory_allocation()));
+    progress.step("Reading firmware tables", || match power::init(info.rsdp) {
+        Ok(features) if features.soft_off.is_some() => Ok(()),
+        Ok(_) => Err("no soft-off"),
+        Err(_) => Err("no usable ACPI tables"),
+    });
+    let mut keyboard_works = false;
+    progress.step("Connecting the keyboard", || {
+        let result = arch::without_interrupts(keyboard::init);
+        keyboard_works = result.is_ok();
+        result.map_err(|error| match error {
+            keyboard::KeyboardError::NoController => "no PS/2 controller",
+            keyboard::KeyboardError::NoKeyboard => "no PS/2 keyboard",
+        })
+    });
+    let mut shell = None;
+    progress.step("Preparing files", || {
+        shell = Some(Shell::new(env!("CARGO_PKG_VERSION")));
+        Ok(())
+    });
+
+    let (Some(screen), Some(shell)) = (progress.finish(), shell) else {
+        log!("boot", "ready, but there is no usable display to show a session on");
+        arch::halt_forever()
+    };
+    let machine = Machine::new(&info, keyboard_works);
+    let session = Session::start(screen, machine, shell, info.has_flag("clos.mirror"));
+    log!("boot", "desktop ready after {} ms", timer::uptime_ms());
+    if let Some(fault) = info.option("clos.test") {
+        checks::provoke(fault);
+    }
+    session.run()
+}
+
+fn init_memory(info: &BootInfo) {
     memory::set_direct_map(info.hhdm_offset);
     for region in boot::memory_map() {
         log!(
@@ -47,28 +104,88 @@ extern "C" fn kernel_main() -> ! {
             region.kind.name()
         );
     }
+    let screen = info.framebuffer.as_ref().map_or(0, Screen::heap_needed);
     // SAFETY: each of these runs once, in the order they document.
-    unsafe {
-        let stats = memory::frames::init().expect("no usable memory");
-        log!("memory", "{} KiB available", stats.available / 1024);
+    let result = unsafe {
+        memory::frames::init().expect("no usable memory");
         memory::paging::harden().expect("cannot harden the page tables");
-        memory::heap::init(32 * 1024 * 1024).expect("not enough memory for the heap");
-    }
-    log!("memory", "page permissions: {:?}", memory::paging::check());
-    log!("power", "{:?}", arch::power::init(info.rsdp));
-    log!("input", "keyboard: {:?}", drivers::keyboard::init());
-
-    arch::enable_interrupts();
-    x86_64::instructions::interrupts::int3();
-    arch::timer::sleep_ms(100);
+        memory::heap::init(BASE_HEAP + screen)
+    };
+    result.expect("not enough memory for the kernel heap");
     log!(
-        "check",
-        "breakpoints={} spurious={}",
-        arch::traps::breakpoint_count(),
-        arch::traps::spurious_count()
+        "memory",
+        "{} KiB managed, {} KiB heap",
+        memory::frames::stats().managed / 1024,
+        memory::heap::stats().size / 1024
     );
-    log!("boot", "milestone 1 reached");
-    arch::power::shut_down();
-    log!("boot", "still running after shutdown");
-    arch::halt_forever()
+}
+
+/// A failed check of the kernel's own foundations is not something to boot past.
+fn required(check: Check) -> Check {
+    if let Err(problem) = check {
+        panic!("boot check failed: {problem}");
+    }
+    check
+}
+
+/// Runs the boot steps and shows them on the boot screen, if there is one.
+struct Progress {
+    screen: Option<Screen>,
+    started_ms: u64,
+    done: usize,
+}
+
+impl Progress {
+    const STEPS: usize = 6;
+
+    fn new(info: &BootInfo) -> Self {
+        let screen = match info.framebuffer {
+            Ok(framebuffer) => {
+                log!("display", "{} x {}", framebuffer.width, framebuffer.height);
+                let mut screen = Screen::new(framebuffer);
+                Splash::prepare(&mut screen.canvas(), ThemeKind::default().theme());
+                screen.present_all();
+                Some(screen)
+            }
+            Err(error) => {
+                log!("display", "not available: {error:?}");
+                None
+            }
+        };
+        Self { screen, started_ms: timer::uptime_ms(), done: 0 }
+    }
+
+    fn step(&mut self, name: &str, work: impl FnOnce() -> Check) {
+        self.draw(name);
+        match work() {
+            Ok(()) => log!("boot", "[ ok ] {name}"),
+            Err(problem) => log!("boot", "[warn] {name}: {problem}"),
+        }
+        self.done += 1;
+        if self.screen.is_some() {
+            let end = timer::uptime_ms() + STEP_MS;
+            while timer::uptime_ms() < end {
+                self.draw(name);
+                timer::sleep_ms(12);
+            }
+        }
+    }
+
+    fn draw(&mut self, message: &str) {
+        if let Some(screen) = &mut self.screen {
+            let splash = Splash {
+                elapsed_ms: timer::uptime_ms() - self.started_ms,
+                done: self.done,
+                steps: Self::STEPS,
+                message,
+            };
+            let area = splash.draw(&mut screen.canvas(), ThemeKind::default().theme());
+            screen.present(area);
+        }
+    }
+
+    fn finish(self) -> Option<Screen> {
+        debug_assert_eq!(self.done, Self::STEPS);
+        self.screen
+    }
 }

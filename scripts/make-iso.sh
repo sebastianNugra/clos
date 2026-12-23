@@ -1,10 +1,11 @@
 #!/bin/sh
-# Builds a hybrid BIOS/UEFI ISO: make-iso.sh <kernel> <output.iso> [cmdline]
+# Builds a hybrid BIOS/UEFI ISO: make-iso.sh <kernel> <output.iso> [cmdline] [resolution]
 set -eu
 
 kernel=$1
 output=$2
 cmdline=${3:-}
+resolution=${4:-1280x800}
 
 cd "$(dirname "$0")/.."
 limine=build/limine
@@ -13,7 +14,7 @@ trap 'rm -rf "$root"' EXIT
 
 mkdir -p "$root/boot/limine" "$root/EFI/BOOT" "$root/licenses"
 cp "$kernel" "$root/boot/clos-kernel"
-sed "s|@CMDLINE@|$cmdline|" boot/limine.conf > "$root/boot/limine/limine.conf"
+sed "s|@CMDLINE@|$cmdline|; s|@RESOLUTION@|$resolution|" boot/limine.conf > "$root/boot/limine/limine.conf"
 cp "$limine/limine-bios.sys" "$limine/limine-bios-cd.bin" "$limine/limine-uefi-cd.bin" \
     "$root/boot/limine/"
 cp "$limine/BOOTX64.EFI" "$root/EFI/BOOT/"

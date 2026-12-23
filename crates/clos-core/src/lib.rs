@@ -9,6 +9,15 @@
 extern crate alloc;
 
 pub mod acpi;
+pub mod assistant;
+pub mod format;
 pub mod frames;
 pub mod input;
+pub mod line;
 pub mod queue;
+pub mod ramfs;
+pub mod security;
+pub mod shell;
+pub mod system;
+pub mod terminal;
+pub mod vfs;

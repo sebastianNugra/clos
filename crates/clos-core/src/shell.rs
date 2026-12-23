@@ -1,0 +1,964 @@
+//! The CLOS shell: parses command lines and runs built-in commands.
+//!
+//! Every command is an entry of [`COMMANDS`], which is also what `help` prints,
+//! so there cannot be a listed command that does not exist. Commands never
+//! touch hardware: whatever needs the kernel is returned as an [`Effect`].
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use crate::assistant::{Assistant, Cancel, KeywordProvider, Refusal, State, TOOLS, ToolId};
+use crate::format::{DateTime, duration, size};
+use crate::ramfs::RamFs;
+use crate::security::{AuditLog, Capability, Decision, Outcome, Subject, decide};
+use crate::system::{Service, ServiceState, System};
+use crate::terminal::{Output, Style};
+use crate::vfs::{FileSystem, FsError, NodeKind, Path};
+
+const STORAGE_CAPACITY: usize = 4 * 1024 * 1024;
+
+/// Something the kernel has to do after a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    ClearScreen,
+    UseDarkTheme,
+    UseLightTheme,
+    ShutDown,
+    Restart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PowerAction {
+    ShutDown,
+    Restart,
+}
+
+impl PowerAction {
+    const fn name(self) -> &'static str {
+        match self {
+            PowerAction::ShutDown => "shutdown",
+            PowerAction::Restart => "reboot",
+        }
+    }
+}
+
+/// Why a command failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Failure {
+    Usage,
+    File(String, FsError),
+    Denied(Capability),
+    Message(String),
+}
+
+type CommandResult = Result<Effect, Failure>;
+
+struct Command {
+    name: &'static str,
+    usage: &'static str,
+    summary: &'static str,
+    capability: Capability,
+    run: fn(&mut Shell, &[String], &dyn System, &mut dyn Output) -> CommandResult,
+}
+
+macro_rules! commands {
+    ($($name:literal, $usage:literal, $summary:literal, $capability:ident => $run:expr;)*) => {
+        &[$(Command {
+            name: $name,
+            usage: $usage,
+            summary: $summary,
+            capability: Capability::$capability,
+            run: $run,
+        }),*]
+    };
+}
+
+static COMMANDS: &[Command] = commands! {
+    "help", "help [command]", "List the commands or explain one", ReadSystemInfo => Shell::help;
+    "about", "about", "What CLOS is", ReadSystemInfo => Shell::about;
+    "version", "version", "Show the version", ReadSystemInfo => Shell::version;
+    "info", "info", "Describe this machine", ReadSystemInfo => Shell::info;
+    "memory", "memory", "Show memory usage", ReadSystemInfo => Shell::memory;
+    "uptime", "uptime", "Show the time since boot", ReadSystemInfo => Shell::uptime;
+    "date", "date", "Show the date and time in UTC", ReadSystemInfo => Shell::date;
+    "services", "services", "List the system services", ReadSystemInfo => Shell::list_services;
+    "audit", "audit", "Show recent security events", ReadSystemInfo => Shell::show_audit;
+    "ls", "ls [path]", "List a directory", ReadFiles => Shell::ls;
+    "cd", "cd [path]", "Change the current directory", ReadFiles => Shell::cd;
+    "pwd", "pwd", "Show the current directory", ReadFiles => Shell::pwd;
+    "cat", "cat <file>", "Show a text file", ReadFiles => Shell::cat;
+    "write", "write <file> <text>", "Create or replace a file", WriteFiles => Shell::write;
+    "append", "append <file> <text>", "Add a line to a file", WriteFiles => Shell::append;
+    "mkdir", "mkdir <path>", "Create a directory", WriteFiles => Shell::mkdir;
+    "rm", "rm <path>", "Remove a file or an empty directory", WriteFiles => Shell::rm;
+    "echo", "echo [text]", "Print text", ReadSystemInfo => Shell::echo;
+    "clear", "clear", "Clear the terminal", ChangeAppearance => Shell::clear;
+    "theme", "theme <dark|light>", "Change the colors", ChangeAppearance => Shell::theme;
+    "ai", "ai [on|off|lock]", "Control the assistant interface", ControlAssistant => Shell::ai;
+    "ask", "ask <request>", "Send a request to the assistant", ControlAssistant => Shell::ask;
+    "reboot", "reboot", "Restart the machine", ControlPower => Shell::reboot;
+    "shutdown", "shutdown", "Turn the machine off", ControlPower => Shell::shutdown;
+};
+
+pub struct Shell {
+    storage: Box<dyn FileSystem>,
+    directory: Path,
+    audit: AuditLog,
+    assistant: Assistant,
+    /// Operation that waits for the operator's confirmation.
+    pending: Option<PowerAction>,
+}
+
+impl Shell {
+    /// Creates a shell with a fresh in-memory filesystem.
+    pub fn new(version: &str) -> Self {
+        Self {
+            storage: Box::new(initial_files(version)),
+            directory: Path::root(),
+            audit: AuditLog::new(),
+            assistant: Assistant::new(Box::new(KeywordProvider)),
+            pending: None,
+        }
+    }
+
+    pub fn greet(&self, out: &mut dyn Output) {
+        out.write(Style::Strong, "Welcome to CLOS. ");
+        out.write(Style::Text, "Type ");
+        out.write(Style::Accent, "help");
+        out.line(Style::Text, " to see what it can do.");
+        out.line(Style::Text, "");
+    }
+
+    pub fn prompt(&self, out: &mut dyn Output) {
+        if self.pending.is_some() {
+            out.write(Style::Warning, "Type yes to confirm: ");
+        } else {
+            out.write(Style::Dim, &format!("{} ", self.directory));
+            out.write(Style::Accent, "> ");
+        }
+    }
+
+    /// Runs one line of input.
+    pub fn execute(&mut self, line: &str, system: &dyn System, out: &mut dyn Output) -> Effect {
+        if let Some(action) = self.pending.take() {
+            return self.answer(action, line, system, out);
+        }
+        let words = match split_words(line) {
+            Ok(words) => words,
+            Err(UnclosedQuote) => {
+                out.line(Style::Error, "A quote is missing its closing pair.");
+                return Effect::None;
+            }
+        };
+        let Some((name, arguments)) = words.split_first() else {
+            return Effect::None;
+        };
+        let Some(command) = find_command(name) else {
+            out.write(Style::Error, &format!("Unknown command: {name}. "));
+            out.line(Style::Text, "Type help to see the list.");
+            return Effect::None;
+        };
+        let result = self
+            .authorize(command)
+            .and_then(|()| (command.run)(self, arguments, system, out));
+        match result {
+            Ok(effect) => return effect,
+            Err(Failure::Usage) => {
+                out.line(Style::Error, &format!("Usage: {}", command.usage));
+            }
+            Err(Failure::File(path, error)) => {
+                out.line(Style::Error, &format!("{path}: {error}"));
+            }
+            Err(Failure::Denied(capability)) => {
+                let detail = format!("{name}: {}", capability.name());
+                self.audit
+                    .record(system.uptime_ms(), Subject::Operator, Outcome::Denied, &detail);
+                out.line(Style::Error, "The security policy does not allow this.");
+            }
+            Err(Failure::Message(message)) => out.line(Style::Error, &message),
+        }
+        Effect::None
+    }
+
+    /// Drops an operation that waits for confirmation, if there is one.
+    pub fn cancel(&mut self, system: &dyn System) {
+        if let Some(action) = self.pending.take() {
+            self.record(system, Outcome::Declined, action.name());
+        }
+    }
+
+    /// Completes the last word of `line`, or returns `None` if it cannot.
+    pub fn complete(&self, line: &str) -> Option<String> {
+        if self.pending.is_some() {
+            return None;
+        }
+        let start = line.rfind(' ').map_or(0, |space| space + 1);
+        let (before, word) = line.split_at(start);
+        if before.trim().is_empty() {
+            let names = COMMANDS.iter().map(|command| (command.name.to_string(), ' '));
+            return Some(format!("{before}{}", complete_from(word, names)?));
+        }
+        let name_start = word.rfind('/').map_or(0, |slash| slash + 1);
+        let (parent, name) = word.split_at(name_start);
+        let directory = self.directory.resolve(parent).ok()?;
+        let entries = self.storage.list(&directory).ok()?.into_iter().map(|entry| {
+            let is_directory = entry.metadata.kind == NodeKind::Directory;
+            (entry.name, if is_directory { '/' } else { ' ' })
+        });
+        Some(format!("{before}{parent}{}", complete_from(name, entries)?))
+    }
+
+    /// Parts of the system and whether they really exist.
+    pub fn services(&self) -> Vec<Service> {
+        use ServiceState::{Off, Planned, Running};
+        let assistant = match self.assistant.state() {
+            State::On => Running,
+            State::Off | State::Locked => Off,
+        };
+        [
+            ("Event dispatcher", "timer and keyboard events", Running),
+            ("Storage", "in-memory files, lost on restart", Running),
+            ("Permissions", "fixed policy and audit log", Running),
+            ("System information", "CPU, memory and boot data", Running),
+            ("AI assistant", "offline stand-in, no AI model", assistant),
+            ("Process manager", "needs user mode", Planned),
+            ("Application registry", "needs processes", Planned),
+            ("Network", "needs drivers and TCP/IP", Planned),
+        ]
+        .into_iter()
+        .map(|(name, detail, state)| Service { name, detail, state })
+        .collect()
+    }
+
+    /// Applies the policy to the operator. Operations that need confirmation
+    /// pass here and ask for it themselves.
+    fn authorize(&self, command: &Command) -> Result<(), Failure> {
+        match decide(Subject::Operator, command.capability) {
+            Decision::Allow | Decision::Confirm => Ok(()),
+            Decision::Deny => Err(Failure::Denied(command.capability)),
+        }
+    }
+
+    fn record(&mut self, system: &dyn System, outcome: Outcome, detail: &str) {
+        self.audit
+            .record(system.uptime_ms(), Subject::Operator, outcome, detail);
+    }
+
+    fn resolve(&self, input: &str) -> Result<Path, Failure> {
+        self.directory
+            .resolve(input)
+            .map_err(|error| Failure::File(input.to_string(), error))
+    }
+
+    // Commands about the system.
+
+    fn help(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+        match args {
+            [] => {
+                for command in COMMANDS {
+                    out.write(Style::Accent, &format!("  {:<22}", command.usage));
+                    out.line(Style::Text, command.summary);
+                }
+                out.line(Style::Text, "");
+                out.line(
+                    Style::Dim,
+                    "Tab completes, Up and Down browse the history, Ctrl+C discards the line.",
+                );
+                Ok(Effect::None)
+            }
+            [name] => {
+                let command = find_command(name)
+                    .ok_or_else(|| Failure::Message(format!("Unknown command: {name}.")))?;
+                out.write(Style::Accent, command.usage);
+                out.line(Style::Text, &format!(": {}.", command.summary));
+                Ok(Effect::None)
+            }
+            _ => Err(Failure::Usage),
+        }
+    }
+
+    fn about(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+        no_arguments(args)?;
+        out.line(Style::Strong, &format!("CLOS {}", system.info().version));
+        for line in [
+            "An experimental operating system for x86_64 with its own kernel,",
+            "written in Rust. It boots on bare metal through Limine and does",
+            "not contain or need Linux.",
+            "",
+            "Everything runs in kernel mode: there are no processes, no network",
+            "and no permanent storage yet. The services command shows the state",
+            "of each part.",
+        ] {
+            out.line(Style::Text, line);
+        }
+        Ok(Effect::None)
+    }
+
+    fn version(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+        no_arguments(args)?;
+        out.line(Style::Text, &format!("CLOS {}", system.info().version));
+        Ok(Effect::None)
+    }
+
+    fn info(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+        no_arguments(args)?;
+        let info = system.info();
+        let usage = self.storage.usage();
+        let kept = if self.storage.is_persistent() { "permanent" } else { "lost on restart" };
+        let storage = format!(
+            "{}, {} of {}, {kept}",
+            self.storage.name(),
+            size(usage.used as u64),
+            size(usage.capacity as u64),
+        );
+        for (label, value) in [
+            ("Kernel", format!("CLOS {}, x86_64", info.version)),
+            ("CPU", info.cpu.clone()),
+            ("Machine", info.hypervisor.unwrap_or("no hypervisor detected").to_string()),
+            ("Firmware", info.firmware.to_string()),
+            ("Bootloader", info.bootloader.clone()),
+            ("Display", info.display.clone()),
+            ("Keyboard", info.keyboard.to_string()),
+            ("Memory", size(system.memory().physical.total)),
+            ("Storage", storage),
+        ] {
+            field(out, label, &value);
+        }
+        Ok(Effect::None)
+    }
+
+    fn memory(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+        no_arguments(args)?;
+        let memory = system.memory();
+        for (label, meter) in [("Physical", memory.physical), ("Kernel heap", memory.heap)] {
+            let value = format!(
+                "{} used, {} free, {} in total",
+                size(meter.used),
+                size(meter.free()),
+                size(meter.total)
+            );
+            field(out, label, &value);
+        }
+        out.line(Style::Text, "");
+        out.line(Style::Dim, "Memory map at boot");
+        for (kind, bytes) in &memory.regions {
+            field(out, kind, &size(*bytes));
+        }
+        Ok(Effect::None)
+    }
+
+    fn uptime(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+        no_arguments(args)?;
+        out.line(Style::Text, &duration(system.uptime_ms()));
+        Ok(Effect::None)
+    }
+
+    fn date(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+        no_arguments(args)?;
+        let now = system
+            .unix_time()
+            .ok_or_else(|| Failure::Message("This machine has no clock.".to_string()))?;
+        let now = DateTime::from_unix(now);
+        out.line(Style::Text, &format!("{} {} UTC", now.date(), now.time()));
+        Ok(Effect::None)
+    }
+
+    fn list_services(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+        no_arguments(args)?;
+        for service in self.services() {
+            let style = match service.state {
+                ServiceState::Running => Style::Accent,
+                ServiceState::Off => Style::Warning,
+                ServiceState::Planned => Style::Dim,
+            };
+            out.write(style, &format!("  {:<9}", service.state.name()));
+            out.write(Style::Text, &format!("{:<22}", service.name));
+            out.line(Style::Dim, service.detail);
+        }
+        Ok(Effect::None)
+    }
+
+    fn show_audit(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+        const SHOWN: usize = 15;
+        no_arguments(args)?;
+        let total = self.audit.total();
+        if total == 0 {
+            out.line(Style::Text, "No security events yet.");
+            return Ok(Effect::None);
+        }
+        let skip = self.audit.events().len().saturating_sub(SHOWN);
+        for event in self.audit.events().skip(skip) {
+            let style = match event.outcome {
+                Outcome::Allowed | Outcome::Confirmed => Style::Accent,
+                Outcome::Declined | Outcome::Rejected => Style::Warning,
+                Outcome::Denied => Style::Error,
+            };
+            let subject = match event.subject {
+                Subject::Operator => "operator",
+                Subject::Assistant => "assistant",
+            };
+            let seconds = event.uptime_ms / 1000;
+            out.write(Style::Dim, &format!("  #{:<4}{seconds:>5} s  ", event.sequence));
+            out.write(style, &format!("{:<10}", event.outcome.name()));
+            out.line(Style::Text, &format!("{subject:<10}{}", event.detail));
+        }
+        Ok(Effect::None)
+    }
+
+    // Commands about files.
+
+    fn ls(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+        let input = match args {
+            [] => "",
+            [path] => path.as_str(),
+            _ => return Err(Failure::Usage),
+        };
+        let path = self.resolve(input)?;
+        let entries = self.storage.list(&path).map_err(|error| on(&path, error))?;
+        if entries.is_empty() {
+            out.line(Style::Dim, "(empty)");
+        }
+        for entry in entries {
+            let (style, name, amount) = match entry.metadata.kind {
+                NodeKind::Directory => {
+                    let count = entry.metadata.size;
+                    let unit = if count == 1 { "entry" } else { "entries" };
+                    (Style::Accent, format!("{}/", entry.name), format!("{count} {unit}"))
+                }
+                NodeKind::File => (Style::Text, entry.name, size(entry.metadata.size as u64)),
+            };
+            out.write(style, &format!("  {name:<24}"));
+            let note = if entry.metadata.read_only { "  read-only" } else { "" };
+            out.line(Style::Dim, &format!("{amount}{note}"));
+        }
+        Ok(Effect::None)
+    }
+
+    fn cd(&mut self, args: &[String], _: &dyn System, _: &mut dyn Output) -> CommandResult {
+        let input = match args {
+            [] => "/",
+            [path] => path.as_str(),
+            _ => return Err(Failure::Usage),
+        };
+        let path = self.resolve(input)?;
+        let metadata = self.storage.metadata(&path).map_err(|error| on(&path, error))?;
+        if metadata.kind != NodeKind::Directory {
+            return Err(on(&path, FsError::NotADirectory));
+        }
+        self.directory = path;
+        Ok(Effect::None)
+    }
+
+    fn pwd(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+        no_arguments(args)?;
+        out.line(Style::Text, &self.directory.to_string());
+        Ok(Effect::None)
+    }
+
+    fn cat(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+        let [file] = args else {
+            return Err(Failure::Usage);
+        };
+        let path = self.resolve(file)?;
+        let data = self.storage.read(&path).map_err(|error| on(&path, error))?;
+        let text = String::from_utf8(data)
+            .map_err(|_| Failure::Message(format!("{path}: not a text file")))?;
+        out.write(Style::Text, &text);
+        if !text.is_empty() && !text.ends_with('\n') {
+            out.write(Style::Text, "\n");
+        }
+        Ok(Effect::None)
+    }
+
+    fn write(&mut self, args: &[String], system: &dyn System, _: &mut dyn Output) -> CommandResult {
+        let (path, text) = self.file_and_text(args)?;
+        self.storage
+            .write(&path, text.as_bytes())
+            .map_err(|error| on(&path, error))?;
+        self.record(system, Outcome::Allowed, &format!("write {path}"));
+        Ok(Effect::None)
+    }
+
+    fn append(&mut self, args: &[String], system: &dyn System, _: &mut dyn Output) -> CommandResult {
+        let (path, text) = self.file_and_text(args)?;
+        self.storage
+            .append(&path, text.as_bytes())
+            .map_err(|error| on(&path, error))?;
+        self.record(system, Outcome::Allowed, &format!("append {path}"));
+        Ok(Effect::None)
+    }
+
+    fn file_and_text(&self, args: &[String]) -> Result<(Path, String), Failure> {
+        let (file, words) = args.split_first().ok_or(Failure::Usage)?;
+        if words.is_empty() {
+            return Err(Failure::Usage);
+        }
+        Ok((self.resolve(file)?, format!("{}\n", words.join(" "))))
+    }
+
+    fn mkdir(&mut self, args: &[String], system: &dyn System, _: &mut dyn Output) -> CommandResult {
+        let [directory] = args else {
+            return Err(Failure::Usage);
+        };
+        let path = self.resolve(directory)?;
+        self.storage
+            .create_directory(&path)
+            .map_err(|error| on(&path, error))?;
+        self.record(system, Outcome::Allowed, &format!("mkdir {path}"));
+        Ok(Effect::None)
+    }
+
+    fn rm(&mut self, args: &[String], system: &dyn System, _: &mut dyn Output) -> CommandResult {
+        let [target] = args else {
+            return Err(Failure::Usage);
+        };
+        let path = self.resolve(target)?;
+        if self.directory.starts_with(&path) {
+            let message = format!("{path}: you are inside this directory");
+            return Err(Failure::Message(message));
+        }
+        self.storage.remove(&path).map_err(|error| on(&path, error))?;
+        self.record(system, Outcome::Allowed, &format!("rm {path}"));
+        Ok(Effect::None)
+    }
+
+    // Commands about the terminal.
+
+    fn echo(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+        out.line(Style::Text, &args.join(" "));
+        Ok(Effect::None)
+    }
+
+    fn clear(&mut self, args: &[String], _: &dyn System, _: &mut dyn Output) -> CommandResult {
+        no_arguments(args)?;
+        Ok(Effect::ClearScreen)
+    }
+
+    fn theme(&mut self, args: &[String], _: &dyn System, _: &mut dyn Output) -> CommandResult {
+        match args {
+            [name] if name == "dark" => Ok(Effect::UseDarkTheme),
+            [name] if name == "light" => Ok(Effect::UseLightTheme),
+            _ => Err(Failure::Usage),
+        }
+    }
+
+    // Commands about the assistant.
+
+    fn ai(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+        match args {
+            [] => {}
+            [action] if action == "on" || action == "off" => {
+                self.assistant.set_enabled(action == "on");
+                let outcome = match self.assistant.state() {
+                    State::Locked => Outcome::Rejected,
+                    State::On | State::Off => Outcome::Allowed,
+                };
+                self.record(system, outcome, &format!("ai {action}"));
+            }
+            [action] if action == "lock" => {
+                self.assistant.lock();
+                self.record(system, Outcome::Allowed, "ai lock");
+            }
+            _ => return Err(Failure::Usage),
+        }
+        let state = match self.assistant.state() {
+            State::Off => "off. Turn it on with ai on",
+            State::On => "on. Try ask how much memory is left",
+            State::Locked => "locked until the next restart",
+        };
+        field(out, "Assistant", state);
+        field(out, "Provider", self.assistant.provider_name());
+        for tool in TOOLS {
+            let allowed = decide(Subject::Assistant, tool.capability) == Decision::Allow;
+            let (style, text) = if allowed {
+                (Style::Accent, "allowed")
+            } else {
+                (Style::Error, "denied")
+            };
+            out.write(Style::Text, &format!("  {:<16}", tool.name));
+            out.write(style, &format!("{text:<9}"));
+            out.line(Style::Dim, tool.description);
+        }
+        Ok(Effect::None)
+    }
+
+    fn ask(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+        if args.is_empty() {
+            return Err(Failure::Usage);
+        }
+        let request = args.join(" ");
+        let now = system.uptime_ms();
+        let result = self
+            .assistant
+            .process(&request, &Cancel::new(), &mut self.audit, now);
+        let operation = result.map_err(|refusal| {
+            Failure::Message(match refusal {
+                Refusal::Off => "The assistant is off. Turn it on with ai on.".to_string(),
+                Refusal::Locked => "The assistant is locked until the next restart.".to_string(),
+                Refusal::Denied(tool) => format!(
+                    "Denied: the assistant may not use {}. This was logged.",
+                    tool.name
+                ),
+                Refusal::NotUnderstood => {
+                    "No keyword matches. The offline stand-in only knows a few words.".to_string()
+                }
+                Refusal::InvalidArgument => "The request does not name a file.".to_string(),
+                Refusal::InvalidRequest | Refusal::UnknownTool | Refusal::Cancelled => {
+                    "The request was rejected.".to_string()
+                }
+            })
+        })?;
+        out.line(Style::Dim, &format!("[{}]", operation.tool.name));
+        let argument = operation.argument;
+        match operation.tool.id {
+            ToolId::SystemInfo => self.info(&[], system, out),
+            ToolId::MemoryStatus => self.memory(&[], system, out),
+            ToolId::Uptime => self.uptime(&[], system, out),
+            ToolId::ListFiles => self.ls(&[], system, out),
+            ToolId::ReadFile => self.cat(argument.as_slice(), system, out),
+            // The policy already refused these. Never run them, even if it
+            // changes and this code does not.
+            ToolId::DeleteFile | ToolId::PowerOff => {
+                Err(Failure::Message("The request was rejected.".to_string()))
+            }
+        }
+    }
+
+    // Commands about power.
+
+    fn reboot(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+        no_arguments(args)?;
+        self.ask_to_confirm(PowerAction::Restart, "restart", out)
+    }
+
+    fn shutdown(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+        no_arguments(args)?;
+        self.ask_to_confirm(PowerAction::ShutDown, "turn off", out)
+    }
+
+    fn ask_to_confirm(
+        &mut self,
+        action: PowerAction,
+        verb: &str,
+        out: &mut dyn Output,
+    ) -> CommandResult {
+        let message = format!("This will {verb} the machine. Files in memory will be lost.");
+        out.line(Style::Warning, &message);
+        self.pending = Some(action);
+        Ok(Effect::None)
+    }
+
+    fn answer(
+        &mut self,
+        action: PowerAction,
+        answer: &str,
+        system: &dyn System,
+        out: &mut dyn Output,
+    ) -> Effect {
+        if !answer.trim().eq_ignore_ascii_case("yes") {
+            self.record(system, Outcome::Declined, action.name());
+            out.line(Style::Text, "Cancelled.");
+            return Effect::None;
+        }
+        self.record(system, Outcome::Confirmed, action.name());
+        match action {
+            PowerAction::ShutDown => Effect::ShutDown,
+            PowerAction::Restart => Effect::Restart,
+        }
+    }
+}
+
+fn on(path: &Path, error: FsError) -> Failure {
+    Failure::File(path.to_string(), error)
+}
+
+fn no_arguments(args: &[String]) -> Result<(), Failure> {
+    if args.is_empty() { Ok(()) } else { Err(Failure::Usage) }
+}
+
+fn field(out: &mut dyn Output, label: &str, value: &str) {
+    out.write(Style::Dim, &format!("  {label:<18}"));
+    out.line(Style::Text, value);
+}
+
+fn find_command(name: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|command| command.name == name)
+}
+
+/// Extends `word` as far as all candidates that start with it agree. A single
+/// candidate is completed with its suffix.
+fn complete_from(word: &str, candidates: impl Iterator<Item = (String, char)>) -> Option<String> {
+    let matches: Vec<(String, char)> =
+        candidates.filter(|(name, _)| name.starts_with(word)).collect();
+    let (first, suffix) = matches.first()?;
+    if matches.len() == 1 {
+        return Some(format!("{first}{suffix}"));
+    }
+    let common: String = first
+        .char_indices()
+        .take_while(|&(index, character)| {
+            matches.iter().all(|(name, _)| name[index..].starts_with(character))
+        })
+        .map(|(_, character)| character)
+        .collect();
+    (common.len() > word.len()).then_some(common)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct UnclosedQuote;
+
+/// Splits a line at spaces. Quotes, single or double, keep words together.
+fn split_words(line: &str) -> Result<Vec<String>, UnclosedQuote> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    for character in line.chars() {
+        match quote {
+            Some(open) if character == open => quote = None,
+            Some(_) => word.get_or_insert_default().push(character),
+            None if character == '"' || character == '\'' => {
+                quote = Some(character);
+                word.get_or_insert_default();
+            }
+            None if character.is_whitespace() => words.extend(word.take()),
+            None => word.get_or_insert_default().push(character),
+        }
+    }
+    if quote.is_some() {
+        return Err(UnclosedQuote);
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+/// Files present after every boot.
+fn initial_files(version: &str) -> RamFs {
+    const README: &str = "\
+This filesystem lives in memory: everything you save here is lost when
+the machine restarts. Try these commands:
+
+  write /home/notes hello from CLOS
+  cat /home/notes
+  ls /home
+
+The /system directory is read-only.
+";
+    let mut files = RamFs::new(STORAGE_CAPACITY);
+    let path = |text: &str| Path::root().resolve(text);
+    let result = (|| {
+        files.write(&path("/README")?, README.as_bytes())?;
+        files.create_directory(&path("/home")?)?;
+        files.create_directory(&path("/system")?)?;
+        files.write(&path("/system/version")?, format!("CLOS {version}\n").as_bytes())?;
+        files.seal(&path("/system")?)
+    })();
+    debug_assert!(result.is_ok(), "initial files: {result:?}");
+    files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::{MemoryInfo, Meter, SystemInfo};
+
+    #[derive(Default)]
+    struct FakeSystem {
+        info: SystemInfo,
+        clock: Option<i64>,
+    }
+
+    impl System for FakeSystem {
+        fn info(&self) -> &SystemInfo {
+            &self.info
+        }
+
+        fn memory(&self) -> MemoryInfo {
+            MemoryInfo {
+                physical: Meter { used: 1 << 20, total: 1 << 29 },
+                heap: Meter { used: 4096, total: 1 << 25 },
+                regions: vec![("usable", 1 << 29)],
+            }
+        }
+
+        fn uptime_ms(&self) -> u64 {
+            61_000
+        }
+
+        fn unix_time(&self) -> Option<i64> {
+            self.clock
+        }
+    }
+
+    #[derive(Default)]
+    struct Printed(String);
+
+    impl Output for Printed {
+        fn write(&mut self, _: Style, text: &str) {
+            self.0.push_str(text);
+        }
+    }
+
+    fn run(shell: &mut Shell, line: &str) -> (Effect, String) {
+        let mut out = Printed::default();
+        let effect = shell.execute(line, &FakeSystem::default(), &mut out);
+        (effect, out.0)
+    }
+
+    fn output(shell: &mut Shell, line: &str) -> String {
+        let (effect, text) = run(shell, line);
+        assert_eq!(effect, Effect::None, "{line}");
+        text
+    }
+
+    fn shell() -> Shell {
+        Shell::new("0.1.0")
+    }
+
+    #[test]
+    fn words_and_quotes() {
+        let split = |line| split_words(line).unwrap();
+        assert_eq!(split("  a  b\tc "), ["a", "b", "c"]);
+        assert_eq!(split(r#"write f "two  words" it's fine'"#), ["write", "f", "two  words", "its fine"]);
+        assert_eq!(split(r#"echo """#), ["echo", ""]);
+        assert!(split("").is_empty());
+        assert_eq!(split_words("echo 'open"), Err(UnclosedQuote));
+    }
+
+    #[test]
+    fn every_command_is_unique_documented_and_permitted() {
+        for (index, command) in COMMANDS.iter().enumerate() {
+            assert!(command.usage.starts_with(command.name));
+            assert!(command.usage.len() <= 22, "{} breaks the help table", command.name);
+            assert!(!command.summary.is_empty());
+            assert!(COMMANDS[index + 1..].iter().all(|other| other.name != command.name));
+            assert_ne!(decide(Subject::Operator, command.capability), Decision::Deny);
+        }
+        let help = output(&mut shell(), "help");
+        assert!(COMMANDS.iter().all(|command| help.contains(command.usage)));
+    }
+
+    /// Whatever is typed, commands answer instead of crashing.
+    #[test]
+    fn no_command_panics_on_odd_arguments() {
+        for command in COMMANDS {
+            for arguments in ["", "x", "x y", "x y z", "/", "..", "\"\"", "'a b'", "/system ñ"] {
+                let mut shell = shell();
+                run(&mut shell, &format!("{} {arguments}", command.name));
+                run(&mut shell, "no");
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_input_is_explained() {
+        let mut shell = shell();
+        assert!(output(&mut shell, "sudo rm -rf /").contains("Unknown command: sudo"));
+        assert!(output(&mut shell, "echo \"open").contains("quote"));
+        assert!(output(&mut shell, "version now").contains("Usage: version"));
+        assert_eq!(output(&mut shell, "   "), "");
+    }
+
+    #[test]
+    fn information_commands() {
+        let mut shell = shell();
+        assert_eq!(output(&mut shell, "uptime"), "1 min 1 s\n");
+        assert_eq!(output(&mut shell, "echo a  b"), "a b\n");
+        assert!(output(&mut shell, "memory").contains("511 MiB free"));
+        assert!(output(&mut shell, "date").contains("no clock"));
+        let mut out = Printed::default();
+        let system = FakeSystem { clock: Some(0), ..FakeSystem::default() };
+        shell.execute("date", &system, &mut out);
+        assert_eq!(out.0, "1970-01-01 00:00:00 UTC\n");
+    }
+
+    #[test]
+    fn files_through_the_shell() {
+        let mut shell = shell();
+        assert_eq!(output(&mut shell, "cd home"), "");
+        assert_eq!(output(&mut shell, "pwd"), "/home\n");
+        assert_eq!(output(&mut shell, "write notes one two"), "");
+        assert_eq!(output(&mut shell, "append notes three"), "");
+        assert_eq!(output(&mut shell, "cat /home/notes"), "one two\nthree\n");
+        assert!(output(&mut shell, "ls").contains("notes"));
+        assert!(output(&mut shell, "cd notes").contains("not a directory"));
+        assert!(output(&mut shell, "rm /home").contains("inside"));
+        assert!(output(&mut shell, "cat nothing").contains("no such file"));
+        assert!(output(&mut shell, "rm /system/version").contains("read-only"));
+        assert_eq!(output(&mut shell, "rm notes"), "");
+        assert_eq!(output(&mut shell, "ls"), "(empty)\n");
+    }
+
+    #[test]
+    fn power_commands_need_an_explicit_yes() {
+        let mut shell = shell();
+        for refusal in ["", "y", "no", "shutdown"] {
+            assert!(output(&mut shell, "shutdown").contains("turn off"));
+            assert_eq!(output(&mut shell, refusal), "Cancelled.\n");
+        }
+        output(&mut shell, "shutdown");
+        assert_eq!(run(&mut shell, " YES ").0, Effect::ShutDown);
+        output(&mut shell, "reboot");
+        assert_eq!(run(&mut shell, "yes").0, Effect::Restart);
+        assert_eq!(output(&mut shell, "yes"), "Unknown command: yes. Type help to see the list.\n");
+    }
+
+    #[test]
+    fn cancelling_drops_the_pending_operation() {
+        let mut shell = shell();
+        output(&mut shell, "shutdown");
+        shell.cancel(&FakeSystem::default());
+        assert!(output(&mut shell, "yes").contains("Unknown command"));
+        assert!(output(&mut shell, "audit").contains("declined"));
+    }
+
+    #[test]
+    fn assistant_cannot_do_more_than_read() {
+        let mut shell = shell();
+        assert!(output(&mut shell, "ask memory").contains("is off"));
+        output(&mut shell, "ai on");
+        assert!(output(&mut shell, "ask how much memory is left").contains("Physical"));
+        assert!(output(&mut shell, "ask read /system/version").contains("CLOS 0.1.0"));
+        assert!(output(&mut shell, "ask shut down").contains("Denied"));
+        output(&mut shell, "write /home/keep me");
+        assert!(output(&mut shell, "ask delete /home/keep").contains("Denied"));
+        assert_eq!(output(&mut shell, "cat /home/keep"), "me\n");
+        let audit = output(&mut shell, "audit");
+        assert!(audit.contains("power.off") && audit.contains("files.delete"));
+        output(&mut shell, "ai lock");
+        assert!(output(&mut shell, "ai on").contains("locked"));
+        assert!(output(&mut shell, "ask memory").contains("locked"));
+    }
+
+    #[test]
+    fn completion() {
+        let mut shell = shell();
+        output(&mut shell, "write /home/report x");
+        output(&mut shell, "write /home/readings x");
+        for (line, expected) in [
+            ("vers", Some("version ")),
+            ("  shut", Some("  shutdown ")),
+            ("re", Some("reboot ")),
+            ("a", None),
+            ("zzz", None),
+            ("cat /sys", Some("cat /system/")),
+            ("cat /home/r", Some("cat /home/re")),
+            ("cat /home/re", None),
+            ("cat /home/rep", Some("cat /home/report ")),
+            ("cat /missing/x", None),
+        ] {
+            assert_eq!(shell.complete(line).as_deref(), expected, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn effects_are_left_to_the_kernel() {
+        let mut shell = shell();
+        assert_eq!(run(&mut shell, "clear").0, Effect::ClearScreen);
+        assert_eq!(run(&mut shell, "theme light").0, Effect::UseLightTheme);
+        assert_eq!(run(&mut shell, "theme dark").0, Effect::UseDarkTheme);
+        assert!(output(&mut shell, "theme blue").contains("Usage"));
+    }
+}

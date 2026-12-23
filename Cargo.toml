@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["kernel", "crates/clos-core"]
-default-members = ["crates/clos-core"]
+members = ["kernel", "crates/clos-core", "crates/clos-ui"]
+default-members = ["crates/clos-core", "crates/clos-ui"]
 
 [workspace.package]
 version = "0.1.0"

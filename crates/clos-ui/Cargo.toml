@@ -1,0 +1,13 @@
+[package]
+name = "clos-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+fontdue = "=0.9.5"
+
+[dependencies]
+clos-core = { path = "../clos-core" }

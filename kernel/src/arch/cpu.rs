@@ -36,11 +36,6 @@ pub fn brand() -> Brand {
     Brand { bytes }
 }
 
-/// Whether the CPU has a local APIC.
-pub fn has_apic() -> bool {
-    __cpuid(1).edx & (1 << 9) != 0
-}
-
 /// Name of the hypervisor's CPUID signature, if CLOS runs in a virtual machine.
 pub fn hypervisor() -> Option<&'static str> {
     if __cpuid(1).ecx & (1 << 31) == 0 {

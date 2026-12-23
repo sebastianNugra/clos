@@ -30,13 +30,15 @@ static PICS: Mutex<ChainedPics> =
 ///
 /// Must run once with interrupts disabled and the IDT loaded.
 pub unsafe fn init() {
-    if super::cpu::has_apic() {
-        let mut apic_base = Msr::new(IA32_APIC_BASE);
-        // SAFETY: the CPU reports a local APIC, so the MSR exists. Nothing in
-        // CLOS uses the APIC, and clearing both bits at once is the documented
-        // way to disable it from either mode.
-        unsafe {
-            let value = apic_base.read();
+    // CPUID is no help here: it stops reporting the APIC once it is disabled,
+    // and in QEMU it stays that way after a restart that enables it again.
+    let mut apic_base = Msr::new(IA32_APIC_BASE);
+    // SAFETY: every x86_64 CPU has this register. Nothing in CLOS uses the APIC,
+    // and clearing both bits at once is the documented way to disable it from
+    // either mode.
+    unsafe {
+        let value = apic_base.read();
+        if value & APIC_GLOBAL_ENABLE != 0 {
             apic_base.write(value & !(APIC_GLOBAL_ENABLE | APIC_X2APIC_ENABLE));
         }
     }

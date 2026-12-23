@@ -137,7 +137,6 @@ unsafe extern "C" {
 
 static IDT: Once<InterruptDescriptorTable> = Once::new();
 static BREAKPOINTS: AtomicU64 = AtomicU64::new(0);
-static SPURIOUS: AtomicU64 = AtomicU64::new(0);
 
 /// Builds and loads the IDT.
 ///
@@ -212,16 +211,13 @@ extern "C" fn trap_dispatch(frame: &TrapFrame) {
 
 fn irq(line: u8) {
     if pic::is_spurious(line) {
-        SPURIOUS.fetch_add(1, Ordering::Relaxed);
         return;
     }
     match line {
         pic::IRQ_TIMER => timer::on_tick(),
         pic::IRQ_KEYBOARD => keyboard::on_interrupt(),
         // Every other line is masked, so nothing is expected here.
-        _ => {
-            SPURIOUS.fetch_add(1, Ordering::Relaxed);
-        }
+        _ => {}
     }
     pic::end_of_interrupt(line);
 }
@@ -229,11 +225,6 @@ fn irq(line: u8) {
 /// Number of breakpoint exceptions handled so far.
 pub fn breakpoint_count() -> u64 {
     BREAKPOINTS.load(Ordering::Relaxed)
-}
-
-/// Number of unexpected interrupts so far.
-pub fn spurious_count() -> u64 {
-    SPURIOUS.load(Ordering::Relaxed)
 }
 
 /// Human-readable name of an exception vector.

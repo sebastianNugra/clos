@@ -1,7 +1,6 @@
 //! Shutdown and restart.
 
 use clos_core::acpi::{self, AcpiError, PowerFeatures, SoftOff, TableMemory};
-use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Once;
 use x86_64::instructions::port::Port;
 
@@ -10,7 +9,6 @@ use crate::boot;
 use crate::memory::physical_to_virtual;
 
 static FEATURES: Once<PowerFeatures> = Once::new();
-static TESTING: AtomicBool = AtomicBool::new(false);
 
 /// Firmware tables, reachable only where the memory map says they are mapped.
 struct FirmwareMemory;
@@ -98,25 +96,4 @@ pub fn restart() -> ! {
         x86_64::instructions::interrupts::int3();
     }
     super::halt_forever()
-}
-
-/// Result reported to the test runner through QEMU's `isa-debug-exit` device.
-#[derive(Clone, Copy, Debug)]
-#[repr(u32)]
-pub enum TestOutcome {
-    Passed = 0x10,
-    Panicked = 0x11,
-}
-
-/// Marks this boot as an automated test (`clos.test=...` on the command line).
-pub fn set_testing() {
-    TESTING.store(true, Ordering::Relaxed);
-}
-
-/// Ends the emulator during automated tests. Does nothing otherwise.
-pub fn exit_emulator_if_testing(outcome: TestOutcome) {
-    if TESTING.load(Ordering::Relaxed) {
-        // SAFETY: only reached in test boots, where QEMU provides the device.
-        unsafe { Port::<u32>::new(0xf4).write(outcome as u32) };
-    }
 }

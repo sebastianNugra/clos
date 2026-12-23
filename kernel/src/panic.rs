@@ -5,7 +5,7 @@ use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::traps::{self, TrapFrame};
-use crate::arch::{self, power};
+use crate::arch;
 use crate::{display, serial};
 
 /// Set once a panic starts, so a second fault cannot recurse forever.
@@ -58,6 +58,5 @@ fn die(title: &str, message: fmt::Arguments, details: fmt::Arguments) -> ! {
         ));
         display::show_panic(title, message, details);
     }
-    power::exit_emulator_if_testing(power::TestOutcome::Panicked);
     arch::halt_forever()
 }

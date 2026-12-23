@@ -1,8 +1,9 @@
 //! The kernel's own page tables.
 //!
 //! [`init`] replaces the address space of the bootloader. The kernel lives in
-//! the upper half: its image and all physical memory (the direct map). The lower
-//! half stays empty and is reserved for programs.
+//! the upper half: its image, all physical memory (the direct map) and a place
+//! for the kernel stack of the running program. The lower half stays empty here
+//! and belongs to programs in their own address spaces, see [`super::program`].
 //!
 //! [`check`] verifies the result by walking the live tables.
 
@@ -11,11 +12,12 @@ use clos_core::paging::{
 };
 use spin::Mutex;
 use x86_64::PhysAddr;
+use x86_64::VirtAddr;
 use x86_64::registers::control::{Cr3, Cr3Flags, Cr4, Cr4Flags};
 use x86_64::registers::model_specific::{Efer, EferFlags};
 use x86_64::structures::paging::PhysFrame;
 
-use super::{frames, physical_to_virtual};
+use super::{frames, physical_to_virtual, stack};
 use crate::arch::entry;
 use crate::boot::{self, limine::MemoryKind};
 
@@ -116,6 +118,7 @@ pub unsafe fn init() -> Result<(), PagingError> {
     let tables = PageTables::new(&mut DirectMap)?;
     map_image(&active(), &tables)?;
     map_physical_memory(&tables)?;
+    tables.reserve(&mut DirectMap, stack::BASE, stack::SIZE)?;
     // SAFETY: the new tables contain the running code, its stack, the direct map
     // at the same address as before and every device that the kernel uses.
     unsafe { activate(tables) };
@@ -205,6 +208,25 @@ fn map_physical_memory(tables: &PageTables) -> Result<(), PagingError> {
         }
     }
     Ok(())
+}
+
+/// Changes the kernel's half, which every address space shares.
+pub fn map_kernel_page(address: u64, physical: u64) -> Result<(), MapError> {
+    kernel().map(
+        &mut DirectMap,
+        address,
+        physical,
+        PAGE_SIZE,
+        Access::WRITE,
+        Cache::WriteBack,
+    )
+}
+
+/// Undoes [`map_kernel_page`] and returns the frame.
+pub fn unmap_kernel_page(address: u64) -> Option<u64> {
+    let frame = kernel().unmap(&mut DirectMap, address)?;
+    x86_64::instructions::tlb::flush(VirtAddr::new(address));
+    Some(frame)
 }
 
 /// What the active tables say about an address.

@@ -1,9 +1,12 @@
 //! Permission policy and audit log.
 //!
-//! CLOS 0.1 runs everything in kernel mode, so this policy is enforced by code
-//! that checks it, not by the CPU. It is still the single place that decides
-//! what the operator and the assistant may do, and it cannot be changed while
-//! the system runs.
+//! This is the single place that decides what the operator, the assistant and
+//! programs may do, and it cannot be changed while the system runs.
+//!
+//! For programs, the CPU makes sure that there is no way around it: a system
+//! call is the only thing they can do outside their own memory. The shell and
+//! the assistant interface are part of the kernel, so for them the policy is
+//! enforced only by the code that asks it.
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -15,6 +18,20 @@ pub enum Subject {
     Operator,
     /// The AI assistant, whatever provider is behind it.
     Assistant,
+    /// A program in user mode, whoever started it.
+    Program,
+}
+
+impl Subject {
+    pub const ALL: [Subject; 3] = [Subject::Operator, Subject::Assistant, Subject::Program];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Subject::Operator => "operator",
+            Subject::Assistant => "assistant",
+            Subject::Program => "program",
+        }
+    }
 }
 
 /// What an operation needs to be allowed to do.
@@ -26,18 +43,23 @@ pub enum Capability {
     ChangePreferences,
     ControlAssistant,
     ControlPower,
+    RunPrograms,
+    /// Write to the terminal.
+    UseTerminal,
     ChangePolicy,
     AccessHardware,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 8] = [
+    pub const ALL: [Capability; 10] = [
         Capability::ReadSystemInfo,
         Capability::ReadFiles,
         Capability::WriteFiles,
         Capability::ChangePreferences,
         Capability::ControlAssistant,
         Capability::ControlPower,
+        Capability::RunPrograms,
+        Capability::UseTerminal,
         Capability::ChangePolicy,
         Capability::AccessHardware,
     ];
@@ -50,6 +72,8 @@ impl Capability {
             Capability::ChangePreferences => "change preferences",
             Capability::ControlAssistant => "control the assistant",
             Capability::ControlPower => "control power",
+            Capability::RunPrograms => "run programs",
+            Capability::UseTerminal => "use the terminal",
             Capability::ChangePolicy => "change the security policy",
             Capability::AccessHardware => "access hardware directly",
         }
@@ -70,10 +94,12 @@ pub const fn decide(subject: Subject, capability: Capability) -> Decision {
     match (subject, capability) {
         (
             Subject::Operator,
-            ReadSystemInfo | ReadFiles | WriteFiles | ChangePreferences | ControlAssistant,
+            ReadSystemInfo | ReadFiles | WriteFiles | ChangePreferences | ControlAssistant
+            | RunPrograms | UseTerminal,
         ) => Decision::Allow,
         (Subject::Operator, ControlPower) => Decision::Confirm,
         (Subject::Assistant, ReadSystemInfo | ReadFiles) => Decision::Allow,
+        (Subject::Program, ReadSystemInfo | UseTerminal) => Decision::Allow,
         _ => Decision::Deny,
     }
 }
@@ -86,6 +112,8 @@ pub enum Outcome {
     Declined,
     Denied,
     Rejected,
+    /// It was running and had to end.
+    Stopped,
 }
 
 impl Outcome {
@@ -96,6 +124,7 @@ impl Outcome {
             Outcome::Declined => "declined",
             Outcome::Denied => "denied",
             Outcome::Rejected => "rejected",
+            Outcome::Stopped => "stopped",
         }
     }
 }
@@ -169,24 +198,42 @@ impl AuditLog {
 mod tests {
     use super::*;
 
+    fn allowed_to(subject: Subject) -> Vec<Capability> {
+        let mut allowed = Capability::ALL.to_vec();
+        allowed.retain(|&capability| match decide(subject, capability) {
+            Decision::Allow => true,
+            Decision::Confirm => panic!("{subject:?} cannot be asked"),
+            Decision::Deny => false,
+        });
+        allowed
+    }
+
     #[test]
     fn assistant_can_only_read() {
-        for capability in Capability::ALL {
-            let expected = match capability {
-                Capability::ReadSystemInfo | Capability::ReadFiles => Decision::Allow,
-                _ => Decision::Deny,
-            };
-            assert_eq!(
-                decide(Subject::Assistant, capability),
-                expected,
-                "{capability:?}"
-            );
+        assert_eq!(
+            allowed_to(Subject::Assistant),
+            [Capability::ReadSystemInfo, Capability::ReadFiles]
+        );
+    }
+
+    #[test]
+    fn programs_only_reach_the_terminal_and_public_facts() {
+        assert_eq!(
+            allowed_to(Subject::Program),
+            [Capability::ReadSystemInfo, Capability::UseTerminal]
+        );
+    }
+
+    #[test]
+    fn capabilities_are_listed_in_order() {
+        for (index, capability) in Capability::ALL.into_iter().enumerate() {
+            assert_eq!(capability as usize, index);
         }
     }
 
     #[test]
     fn nobody_gets_the_most_dangerous_capabilities() {
-        for subject in [Subject::Operator, Subject::Assistant] {
+        for subject in Subject::ALL {
             assert_eq!(decide(subject, Capability::ChangePolicy), Decision::Deny);
             assert_eq!(decide(subject, Capability::AccessHardware), Decision::Deny);
         }

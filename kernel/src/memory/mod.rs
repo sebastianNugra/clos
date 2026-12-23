@@ -3,6 +3,8 @@
 pub mod frames;
 pub mod heap;
 pub mod paging;
+pub mod program;
+pub mod stack;
 
 use spin::Once;
 

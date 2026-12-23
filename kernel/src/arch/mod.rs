@@ -7,6 +7,7 @@ pub mod pic;
 pub mod power;
 pub mod timer;
 pub mod traps;
+pub mod user;
 
 /// Prepares the CPU: descriptor tables, exception handlers, interrupt
 /// controller and timer. Interrupts stay disabled until [`enable_interrupts`].

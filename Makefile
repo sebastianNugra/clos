@@ -13,9 +13,11 @@ export CARGO_TARGET_DIR
 
 TARGET := x86_64-unknown-none
 KERNEL := $(CARGO_TARGET_DIR)/$(TARGET)/release/clos-kernel
+PROGRAMS := build/programs
+PROGRAM_NAMES := hello probe
 ISO := build/clos.iso
 
-# Keeps local paths, and the user names in them, out of the kernel image. It
+# Keeps local paths, and the user names in them, out of the binaries. It
 # also makes the result independent of where the project is built.
 CARGO_HOME ?= $(HOME)/.cargo
 REMAP := --config 'target.$(TARGET).rustflags=["--remap-path-prefix=$(CARGO_HOME)=/cargo","--remap-path-prefix=$(CURDIR)=/clos"]'
@@ -23,7 +25,7 @@ REMAP := --config 'target.$(TARGET).rustflags=["--remap-path-prefix=$(CARGO_HOME
 QEMU_FLAGS := -machine q35 -m 512M -vga std -serial stdio
 UEFI_FLAGS := -drive if=pflash,unit=0,format=raw,readonly=on,file=$(OVMF)
 
-.PHONY: help kernel iso run run-bios test check clean
+.PHONY: help kernel programs iso run run-bios test check clean
 
 help:
 	@echo "make iso       build $(ISO)"
@@ -37,11 +39,17 @@ help:
 kernel:
 	$(CARGO) build --locked --release --package clos-kernel --target $(TARGET) $(REMAP)
 
+programs:
+	$(CARGO) build --locked --profile program --package clos-programs --target $(TARGET) $(REMAP)
+	rm -rf $(PROGRAMS)
+	mkdir -p $(PROGRAMS)
+	cp $(PROGRAM_NAMES:%=$(CARGO_TARGET_DIR)/$(TARGET)/program/%) $(PROGRAMS)
+
 build/limine/.version: scripts/fetch-limine.sh
 	sh scripts/fetch-limine.sh
 
-iso: kernel build/limine/.version
-	sh scripts/make-iso.sh $(KERNEL) $(ISO) clos.keyboard=$(KEYBOARD)
+iso: kernel programs build/limine/.version
+	sh scripts/make-iso.sh $(KERNEL) $(PROGRAMS) $(ISO) clos.keyboard=$(KEYBOARD)
 
 run: iso
 	$(QEMU) $(QEMU_FLAGS) $(UEFI_FLAGS) -cdrom $(ISO)
@@ -49,14 +57,15 @@ run: iso
 run-bios: iso
 	$(QEMU) $(QEMU_FLAGS) -cdrom $(ISO)
 
-test: kernel build/limine/.version
+test: kernel programs build/limine/.version
 	$(CARGO) test --locked --quiet
-	$(PYTHON) tests/boot_tests.py $(KERNEL) --screenshots build/screenshots
+	$(PYTHON) tests/boot_tests.py $(KERNEL) $(PROGRAMS) --screenshots build/screenshots
 
 check:
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --locked --all-targets -- --deny warnings
 	$(CARGO) clippy --locked --release --package clos-kernel --target $(TARGET) $(REMAP) -- --deny warnings
+	$(CARGO) clippy --locked --profile program --package clos-programs --target $(TARGET) $(REMAP) -- --deny warnings
 
 clean:
 	$(CARGO) clean

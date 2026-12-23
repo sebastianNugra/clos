@@ -10,24 +10,25 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::assistant::{Assistant, Cancel, KeywordProvider, Refusal, State, TOOLS, ToolId};
+use crate::files::PROGRAMS;
 use crate::format::{DateTime, duration, size};
 use crate::keyboard::Layout;
-use crate::ramfs::RamFs;
+use crate::program::{Ending, Launch};
 use crate::security::{AuditLog, Capability, Decision, Outcome, Subject, decide};
 use crate::system::{Service, ServiceState, System};
 use crate::terminal::{Output, Style};
 use crate::vfs::{FileSystem, FsError, NodeKind, Path};
 
-const STORAGE_CAPACITY: usize = 4 * 1024 * 1024;
-
 /// Something the kernel has to do after a command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     None,
     ClearScreen,
     UseDarkTheme,
     UseLightTheme,
     UseLayout(Layout),
+    /// Afterwards, the kernel calls [`Shell::program_ended`].
+    Run(Launch),
     ShutDown,
     Restart,
 }
@@ -96,7 +97,8 @@ static COMMANDS: &[Command] = commands! {
     "append", "append <file> <text>", "Add a line to a file", WriteFiles => Shell::append;
     "mkdir", "mkdir <path>", "Create a directory", WriteFiles => Shell::mkdir;
     "rm", "rm <path>", "Remove a file or an empty directory", WriteFiles => Shell::rm;
-    "echo", "echo [text]", "Print text", ReadSystemInfo => Shell::echo;
+    "run", "run <program> [text]", "Run a program in user mode", RunPrograms => Shell::run;
+    "echo", "echo [text]", "Print text", UseTerminal => Shell::echo;
     "clear", "clear", "Clear the terminal", ChangePreferences => Shell::clear;
     "theme", "theme <dark|light>", "Change the colors", ChangePreferences => Shell::theme;
     "keyboard", "keyboard [us|latam]", "Show or change the keyboard layout", ChangePreferences => Shell::keyboard;
@@ -117,10 +119,9 @@ pub struct Shell {
 }
 
 impl Shell {
-    /// Creates a shell with a fresh in-memory filesystem.
-    pub fn new(version: &str, layout: Layout) -> Self {
+    pub fn new(storage: Box<dyn FileSystem>, layout: Layout) -> Self {
         Self {
-            storage: Box::new(initial_files(version)),
+            storage,
             directory: Path::root(),
             audit: AuditLog::new(),
             assistant: Assistant::new(Box::new(KeywordProvider)),
@@ -218,7 +219,12 @@ impl Shell {
         }
         let name_start = word.rfind('/').map_or(0, |slash| slash + 1);
         let (parent, name) = word.split_at(name_start);
-        let directory = self.directory.resolve(parent).ok()?;
+        let base = if before.trim() == "run" {
+            &programs().ok()?
+        } else {
+            &self.directory
+        };
+        let directory = base.resolve(parent).ok()?;
         let entries = self
             .storage
             .list(&directory)
@@ -248,8 +254,8 @@ impl Shell {
                 "offline keywords, no AI model",
                 assistant,
             ),
-            ("Process manager", "needs user mode", Planned),
-            ("Application registry", "needs processes", Planned),
+            ("Programs", "in user mode, one at a time", Running),
+            ("Scheduler", "needs the APIC timer", Planned),
             ("Network", "needs drivers and TCP/IP", Planned),
         ]
         .into_iter()
@@ -321,9 +327,10 @@ impl Shell {
             "written in Rust. It boots on bare metal through Limine and does",
             "not contain or need Linux.",
             "",
-            "Everything runs in kernel mode: there are no processes, no network",
-            "and no permanent storage yet. The services command shows the state",
-            "of each part.",
+            "Programs run in user mode, isolated from the kernel, one at a time.",
+            "The shell and the desktop are still part of the kernel. There is no",
+            "network and no permanent storage yet. The services command shows the",
+            "state of each part.",
         ] {
             out.line(Style::Text, line);
         }
@@ -475,11 +482,7 @@ impl Shell {
             let style = match event.outcome {
                 Outcome::Allowed | Outcome::Confirmed => Style::Accent,
                 Outcome::Declined | Outcome::Rejected => Style::Warning,
-                Outcome::Denied => Style::Error,
-            };
-            let subject = match event.subject {
-                Subject::Operator => "operator",
-                Subject::Assistant => "assistant",
+                Outcome::Denied | Outcome::Stopped => Style::Error,
             };
             let seconds = event.uptime_ms / 1000;
             out.write(
@@ -487,7 +490,10 @@ impl Shell {
                 &format!("  #{:<4}{seconds:>5} s  ", event.sequence),
             );
             out.write(style, &format!("{:<10}", event.outcome.name()));
-            out.line(Style::Text, &format!("{subject:<10}{}", event.detail));
+            out.line(
+                Style::Text,
+                &format!("{:<10}{}", event.subject.name(), event.detail),
+            );
         }
         Ok(Effect::None)
     }
@@ -625,6 +631,78 @@ impl Shell {
             .map_err(|error| on(&path, error))?;
         self.record(system, Outcome::Allowed, &format!("rm {path}"));
         Ok(Effect::None)
+    }
+
+    // Programs.
+
+    /// Only programs that came with the ISO can be run, never other files.
+    fn run(&mut self, args: &[String], system: &dyn System, _: &mut dyn Output) -> CommandResult {
+        let (name, words) = args.split_first().ok_or(Failure::Usage)?;
+        let programs = programs().map_err(|error| Failure::File(PROGRAMS.to_string(), error))?;
+        let path = if name.contains('/') {
+            self.resolve(name)?
+        } else {
+            programs
+                .resolve(name)
+                .map_err(|error| Failure::File(name.clone(), error))?
+        };
+        let name = match path.split_last() {
+            Some((parent, name)) if parent == programs.components() => name.to_string(),
+            _ => {
+                let message = format!("{path}: only the programs in {PROGRAMS} can be run");
+                return Err(Failure::Message(message));
+            }
+        };
+        let image = self.storage.read(&path).map_err(|error| on(&path, error))?;
+        self.record(system, Outcome::Allowed, &format!("run {name}"));
+        Ok(Effect::Run(Launch {
+            name,
+            image,
+            argument: words.join(" "),
+        }))
+    }
+
+    /// Tells the operator how a program ended. An error means that it could not
+    /// even start.
+    pub fn program_ended(
+        &mut self,
+        name: &str,
+        ending: Result<Ending, String>,
+        system: &dyn System,
+        out: &mut dyn Output,
+    ) {
+        match ending {
+            Ok(Ending::Exited(0)) => {}
+            Ok(Ending::Exited(code)) => {
+                out.line(Style::Dim, &format!("{name} ended with code {code}."));
+            }
+            Ok(Ending::Stopped) => {
+                self.record(system, Outcome::Stopped, name);
+                out.line(Style::Warning, &format!("{name} was stopped."));
+            }
+            Ok(Ending::Crashed(fault)) => {
+                let now = system.uptime_ms();
+                let mut detail = format!("{name}: {}", fault.name);
+                if let Some(address) = fault.address {
+                    detail.push_str(&format!(" at {address:#x}"));
+                }
+                self.audit
+                    .record(now, Subject::Program, Outcome::Stopped, &detail);
+                out.line(Style::Error, &format!("{name} was stopped: {fault}."));
+            }
+            Err(problem) => {
+                self.record(system, Outcome::Rejected, &format!("run {name}: {problem}"));
+                out.line(Style::Error, &format!("{name}: {problem}"));
+            }
+        }
+    }
+
+    /// Records that the policy denied something to a running program.
+    pub fn program_denied(&mut self, name: &str, capability: Capability, system: &dyn System) {
+        let now = system.uptime_ms();
+        let detail = format!("{name}: {}", capability.name());
+        self.audit
+            .record(now, Subject::Program, Outcome::Denied, &detail);
     }
 
     // Commands about the terminal.
@@ -789,6 +867,11 @@ impl Shell {
     }
 }
 
+/// The directory of the programs.
+fn programs() -> Result<Path, FsError> {
+    Path::root().resolve(PROGRAMS)
+}
+
 fn on(path: &Path, error: FsError) -> Failure {
     Failure::File(path.to_string(), error)
 }
@@ -859,37 +942,11 @@ fn split_words(line: &str) -> Result<Vec<String>, UnclosedQuote> {
     Ok(words)
 }
 
-/// Files present after every boot.
-fn initial_files(version: &str) -> RamFs {
-    const README: &str = "\
-This filesystem lives in memory: everything you save here is lost when
-the machine restarts. Try these commands:
-
-  write /home/notes hello from CLOS
-  cat /home/notes
-  ls /home
-
-The /system directory is read-only.
-";
-    let mut files = RamFs::new(STORAGE_CAPACITY);
-    let path = |text: &str| Path::root().resolve(text);
-    let result = (|| {
-        files.write(&path("/README")?, README.as_bytes())?;
-        files.create_directory(&path("/home")?)?;
-        files.create_directory(&path("/system")?)?;
-        files.write(
-            &path("/system/version")?,
-            format!("CLOS {version}\n").as_bytes(),
-        )?;
-        files.seal(&path("/system")?)
-    })();
-    debug_assert!(result.is_ok(), "initial files: {result:?}");
-    files
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::InitialFiles;
+    use crate::program::Fault;
     use crate::system::{MemoryInfo, Meter, SystemInfo};
 
     #[derive(Default)]
@@ -948,7 +1005,10 @@ mod tests {
     }
 
     fn shell() -> Shell {
-        Shell::new("0.1.0", Layout::Us)
+        let mut files = InitialFiles::new("0.2.0");
+        files.add_program("hello", b"image").unwrap();
+        files.add_program("probe", b"other").unwrap();
+        Shell::new(Box::new(files.finish()), Layout::Us)
     }
 
     #[test]
@@ -1084,7 +1144,7 @@ mod tests {
         assert!(output(&mut shell, "ask memory").contains("is off"));
         output(&mut shell, "ai on");
         assert!(output(&mut shell, "ask how much memory is left").contains("Physical"));
-        assert!(output(&mut shell, "ask read /system/version").contains("CLOS 0.1.0"));
+        assert!(output(&mut shell, "ask read /system/version").contains("CLOS 0.2.0"));
         assert!(output(&mut shell, "ask shut down").contains("Denied"));
         output(&mut shell, "write /home/keep me");
         assert!(output(&mut shell, "ask delete /home/keep").contains("Denied"));
@@ -1103,8 +1163,12 @@ mod tests {
         output(&mut shell, "write /home/readings x");
         for (line, expected) in [
             ("vers", Some("version ")),
+            ("run h", Some("run hello ")),
+            ("run /programs/p", Some("run /programs/probe ")),
+            ("cat h", Some("cat home/")),
             ("  shut", Some("  shutdown ")),
             ("re", Some("reboot ")),
+            ("ru", Some("run ")),
             ("a", None),
             ("zzz", None),
             ("cat /sys", Some("cat /system/")),
@@ -1136,5 +1200,90 @@ mod tests {
         assert_eq!(output(&mut shell, "keyboard"), text);
         assert!(output(&mut shell, "keyboard dvorak").contains("Usage"));
         assert_eq!(shell.keyboard_layout(), Layout::LatinAmerican);
+    }
+
+    fn launch(shell: &mut Shell, line: &str) -> Launch {
+        match run(shell, line) {
+            (Effect::Run(launch), text) if text.is_empty() => launch,
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn programs_are_found_by_name_or_path() {
+        let mut shell = shell();
+        for line in [
+            "run hello",
+            "run /programs/hello",
+            "run programs/../programs/hello",
+        ] {
+            let program = launch(&mut shell, line);
+            assert_eq!(
+                (program.name.as_str(), &program.image[..]),
+                ("hello", &b"image"[..])
+            );
+            assert_eq!(program.argument, "");
+        }
+        assert_eq!(launch(&mut shell, "run hello 'a  b' c").argument, "a  b c");
+        output(&mut shell, "cd home");
+        assert_eq!(launch(&mut shell, "run probe").image, b"other");
+    }
+
+    #[test]
+    fn nothing_but_the_programs_of_the_iso_can_be_run() {
+        let mut shell = shell();
+        output(&mut shell, "write /home/hello x");
+        for line in [
+            "run /home/hello",
+            "run /README",
+            "run ./hello",
+            "run /programs/../home/hello",
+            "run /programs",
+            "run /",
+            "run ..",
+        ] {
+            let text = output(&mut shell, line);
+            assert!(
+                text.contains("only the programs in /programs"),
+                "{line}: {text}"
+            );
+        }
+        assert!(output(&mut shell, "run nothing").contains("no such file"));
+        assert!(output(&mut shell, "run").contains("Usage"));
+        assert!(output(&mut shell, "write /programs/x y").contains("read-only"));
+        assert!(output(&mut shell, "rm /programs/hello").contains("read-only"));
+    }
+
+    #[test]
+    fn endings_are_explained_and_audited() {
+        let mut shell = shell();
+        let system = FakeSystem::default();
+        let fault = Fault {
+            vector: 14,
+            name: "page fault",
+            error_code: 5,
+            address: Some(0x1000),
+            instruction: 0,
+        };
+        for (ending, expected) in [
+            (Ok(Ending::Exited(0)), ""),
+            (Ok(Ending::Exited(3)), "probe ended with code 3.\n"),
+            (Ok(Ending::Stopped), "probe was stopped.\n"),
+            (
+                Ok(Ending::Crashed(fault)),
+                "probe was stopped: it tried to read protected memory at 0x1000.\n",
+            ),
+            (Err("not a program".to_string()), "probe: not a program\n"),
+        ] {
+            let mut out = Printed::default();
+            shell.program_ended("probe", ending, &system, &mut out);
+            assert_eq!(out.0, expected);
+        }
+        shell.program_denied("probe", Capability::ControlPower, &system);
+        let audit = output(&mut shell, "audit");
+        for text in ["rejected", "page fault at 0x1000", "probe: control power"] {
+            assert!(audit.contains(text), "{audit}");
+        }
+        assert_eq!(audit.matches("program ").count(), 2, "{audit}");
     }
 }

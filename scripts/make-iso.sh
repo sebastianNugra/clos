@@ -1,11 +1,14 @@
 #!/bin/sh
-# Builds a hybrid BIOS/UEFI ISO: make-iso.sh <kernel> <output.iso> [cmdline] [resolution]
+# Builds a hybrid BIOS/UEFI ISO:
+#   make-iso.sh <kernel> <programs> <output.iso> [cmdline] [resolution]
+# Every file in the directory <programs> becomes a program that CLOS can run.
 set -eu
 
 kernel=$1
-output=$2
-cmdline=${3:-}
-resolution=${4:-1280x800}
+programs=$2
+output=$3
+cmdline=${4:-}
+resolution=${5:-1280x800}
 
 # A fixed date makes equal inputs produce identical images.
 : "${SOURCE_DATE_EPOCH:=1797984000}"
@@ -16,14 +19,21 @@ limine=build/limine
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 
-if grep -q -a -F "$HOME/" "$kernel"; then
-    echo "The kernel contains paths below $HOME. Build it with 'make kernel'." >&2
-    exit 1
-fi
+for binary in "$kernel" "$programs"/*; do
+    if grep -q -a -F "$HOME/" "$binary"; then
+        echo "$binary contains paths below $HOME. Build it with make." >&2
+        exit 1
+    fi
+done
 
-mkdir -p "$root/boot/limine" "$root/EFI/BOOT" "$root/licenses"
+mkdir -p "$root/boot/limine" "$root/boot/programs" "$root/EFI/BOOT" "$root/licenses"
 cp "$kernel" "$root/boot/clos-kernel"
 sed "s|@CMDLINE@|$cmdline|; s|@RESOLUTION@|$resolution|" boot/limine.conf > "$root/boot/limine/limine.conf"
+for program in "$programs"/*; do
+    name=$(basename "$program")
+    cp "$program" "$root/boot/programs/$name"
+    echo "    module_path: boot():/boot/programs/$name" >> "$root/boot/limine/limine.conf"
+done
 cp "$limine/limine-bios.sys" "$limine/limine-bios-cd.bin" "$limine/limine-uefi-cd.bin" \
     "$root/boot/limine/"
 cp "$limine/BOOTX64.EFI" "$root/EFI/BOOT/"

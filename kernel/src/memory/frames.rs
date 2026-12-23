@@ -1,6 +1,7 @@
 //! Global physical frame allocator, built from the bootloader's memory map.
 
-use clos_core::frames::{FRAME_SIZE, FrameBitmap, FreeError};
+pub use clos_core::frames::FRAME_SIZE;
+use clos_core::frames::{FrameBitmap, FreeError};
 use spin::Mutex;
 
 use super::physical_to_virtual;

@@ -94,6 +94,11 @@ impl Terminal {
         self.scroll = 0;
     }
 
+    /// Whether the last line of output is finished.
+    pub fn is_at_line_start(&self) -> bool {
+        self.open.is_empty()
+    }
+
     /// Turns the edited text into regular output and hides the cursor.
     pub fn commit_input(&mut self) {
         let input = core::mem::take(&mut self.input);

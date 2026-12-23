@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["kernel", "crates/clos-core", "crates/clos-ui"]
-default-members = ["crates/clos-core", "crates/clos-ui"]
+members = ["kernel", "programs", "crates/clos-abi", "crates/clos-core", "crates/clos-ui"]
+default-members = ["crates/clos-abi", "crates/clos-core", "crates/clos-ui"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/sebastianNugra/clos"
@@ -19,3 +19,11 @@ panic = "abort"
 opt-level = 3
 debug = "line-tables-only"
 lto = "thin"
+
+# Programs for CLOS. They use the same target and flags as the kernel, because
+# the precompiled `core` for this target is built for them. That is fine at the
+# low addresses where programs live.
+[profile.program]
+inherits = "release"
+opt-level = "s"
+strip = true

@@ -14,12 +14,17 @@ mod drivers;
 mod machine;
 mod memory;
 mod panic;
+mod process;
 mod serial;
 mod session;
 
+use alloc::boxed::Box;
+
 use boot::BootInfo;
 use checks::Check;
+use clos_core::files::InitialFiles;
 use clos_core::keyboard::Layout;
+use clos_core::ramfs::RamFs;
 use clos_core::shell::Shell;
 use clos_ui::splash::Splash;
 use clos_ui::theme::ThemeKind;
@@ -80,8 +85,9 @@ extern "C" fn kernel_main() -> ! {
     let layout = keyboard_layout(&info);
     let mut shell = None;
     progress.step("Preparing files", || {
-        shell = Some(Shell::new(env!("CARGO_PKG_VERSION"), layout));
-        Ok(())
+        let (files, result) = initial_files();
+        shell = Some(Shell::new(Box::new(files), layout));
+        result
     });
 
     let (Some(screen), Some(shell)) = (progress.finish(), shell) else {
@@ -98,6 +104,26 @@ extern "C" fn kernel_main() -> ! {
         checks::provoke(fault);
     }
     session.run()
+}
+
+/// The files to start with, and whether all programs of the ISO are among them.
+fn initial_files() -> (RamFs, Check) {
+    let mut files = InitialFiles::new(env!("CARGO_PKG_VERSION"));
+    let mut result = Ok(());
+    for (name, image) in boot::programs() {
+        match files.add_program(name, image) {
+            Ok(()) => log!(
+                "files",
+                "program {name}, {} KiB",
+                image.len().div_ceil(1024)
+            ),
+            Err(error) => {
+                log!("files", "program {name}: {error}");
+                result = Err("a program could not be stored");
+            }
+        }
+    }
+    (files.finish(), result)
 }
 
 /// Layout chosen with `clos.keyboard=` on the kernel command line.
@@ -130,6 +156,15 @@ fn init_memory(info: &BootInfo) {
         memory::heap::init(BASE_HEAP + screen)
     };
     result.expect("not enough memory for the kernel heap");
+    // SAFETY: the kernel's own page tables are active. They give programs access
+    // to nothing.
+    for (name, on) in unsafe { arch::cpu::protect() } {
+        log!(
+            "cpu",
+            "{name} {}",
+            if on { "is on" } else { "is not available" }
+        );
+    }
     log!(
         "memory",
         "{} KiB managed, {} KiB heap",

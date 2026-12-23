@@ -1,30 +1,41 @@
 //! The interactive session: turns key presses into commands and keeps the
 //! desktop up to date.
 
+use alloc::collections::VecDeque;
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 
 use clos_core::format::{DateTime, duration};
 use clos_core::input::Key;
 use clos_core::keyboard::Decoder;
 use clos_core::line::{LineEditor, LineEvent};
+use clos_core::program::{Ending, Launch};
+use clos_core::security::Capability;
 use clos_core::shell::{Effect, Shell};
+use clos_core::syscall::Services;
 use clos_core::system::System;
 use clos_core::terminal::{Output, Style, Terminal};
 use clos_ui::desktop::{Desktop, SystemView};
 use clos_ui::splash::Splash;
 use clos_ui::theme::ThemeKind;
 
+use crate::arch::user::Stop;
 use crate::arch::{self, power, timer};
 use crate::display::Screen;
 use crate::drivers::keyboard;
 use crate::log;
 use crate::machine::Machine;
+use crate::memory::frames;
+use crate::process::Process;
 use crate::serial;
 
 const BLINK_MS: u64 = 530;
 const REFRESH_MS: u64 = 1000;
 const FADE_MS: u64 = 350;
+/// Time between updates of the screen while a program runs.
+const FRAME_MS: u64 = 50;
+/// Most key presses that are kept while a program runs.
+const MAX_TYPED_AHEAD: usize = 256;
 
 pub struct Session {
     screen: Screen,
@@ -34,6 +45,8 @@ pub struct Session {
     editor: LineEditor,
     shell: Shell,
     decoder: Decoder,
+    /// Keys pressed while a program was running.
+    typed_ahead: VecDeque<Key>,
     /// Copies the terminal to the serial log, for automated tests.
     mirror: bool,
     last_key_ms: u64,
@@ -56,6 +69,34 @@ impl Output for Printer<'_> {
     }
 }
 
+/// What a running program gets from the rest of the system.
+struct ProgramServices<'a> {
+    name: &'a str,
+    shell: &'a mut Shell,
+    machine: &'a Machine,
+    out: Printer<'a>,
+}
+
+impl Services for ProgramServices<'_> {
+    fn print(&mut self, text: &str) {
+        self.out.write(Style::Text, text);
+    }
+
+    fn uptime_ms(&self) -> u64 {
+        self.machine.uptime_ms()
+    }
+
+    fn version(&self) -> &str {
+        self.machine.info().version
+    }
+
+    fn report_denial(&mut self, capability: Capability) {
+        self.shell
+            .program_denied(self.name, capability, self.machine);
+        log!("process", "{}: denied: {}", self.name, capability.name());
+    }
+}
+
 impl Session {
     /// Prepares the desktop and fades it in over what is on screen.
     pub fn start(screen: Screen, machine: Machine, shell: Shell, mirror: bool) -> Self {
@@ -71,6 +112,7 @@ impl Session {
             terminal: Terminal::new(columns, rows),
             editor: LineEditor::new(),
             decoder: Decoder::new(shell.keyboard_layout()),
+            typed_ahead: VecDeque::new(),
             shell,
             mirror,
             last_key_ms: timer::uptime_ms(),
@@ -88,7 +130,7 @@ impl Session {
 
     pub fn run(mut self) -> ! {
         loop {
-            while let Some(key) = self.next_key() {
+            while let Some(key) = self.typed_ahead.pop_front().or_else(|| self.next_key()) {
                 self.on_key(key);
             }
             self.refresh();
@@ -155,6 +197,7 @@ impl Session {
             Effect::UseDarkTheme => self.set_theme(ThemeKind::Dark),
             Effect::UseLightTheme => self.set_theme(ThemeKind::Light),
             Effect::UseLayout(layout) => self.decoder.set_layout(layout),
+            Effect::Run(launch) => self.run_program(&launch),
             Effect::ShutDown => self.shut_down(),
             Effect::Restart => {
                 self.show_farewell("Restarting");
@@ -167,6 +210,93 @@ impl Session {
         self.show_input();
         // Commands can change files, memory and services: show it right away.
         self.next_refresh_ms = 0;
+    }
+
+    fn run_program(&mut self, launch: &Launch) {
+        let ending = self.run_until_it_ends(launch);
+        let mut out = Printer {
+            terminal: &mut self.terminal,
+            mirror: self.mirror,
+        };
+        if !out.terminal.is_at_line_start() {
+            out.write(Style::Text, "\n");
+        }
+        self.shell
+            .program_ended(&launch.name, ending, &self.machine, &mut out);
+    }
+
+    /// Alternates between the program and everything that must go on meanwhile:
+    /// the screen, the clock and the key that stops it.
+    fn run_until_it_ends(&mut self, launch: &Launch) -> Result<Ending, String> {
+        let name = launch.name.as_str();
+        let mut process = Process::load(launch).map_err(|error| {
+            log!("process", "{name} was not started: {error}");
+            error.to_string()
+        })?;
+        log!("process", "{name} started, {} pages", process.frame_count());
+        let mut next_frame_ms = 0;
+        let ending = loop {
+            if self.stop_requested() {
+                break Ending::Stopped;
+            }
+            let now = timer::uptime_ms();
+            if now >= next_frame_ms {
+                next_frame_ms = now + FRAME_MS;
+                self.refresh();
+                self.draw_terminal();
+            }
+            match process.run() {
+                Stop::Interrupt => {}
+                Stop::Call(request) => {
+                    let mut services = ProgramServices {
+                        name,
+                        shell: &mut self.shell,
+                        machine: &self.machine,
+                        out: Printer {
+                            terminal: &mut self.terminal,
+                            mirror: self.mirror,
+                        },
+                    };
+                    if let Some(code) = process.answer(request, &mut services) {
+                        break Ending::Exited(code);
+                    }
+                }
+                Stop::Fault(fault) => {
+                    log!(
+                        "process",
+                        "{name}: {} (vector {}) error={:#x} address={:#x} rip={:#x}",
+                        fault.name,
+                        fault.vector,
+                        fault.error_code,
+                        fault.address.unwrap_or(0),
+                        fault.instruction
+                    );
+                    break Ending::Crashed(fault);
+                }
+            }
+        };
+        drop(process);
+        let memory = frames::stats();
+        log!(
+            "process",
+            "{name} ended, {} pages in use",
+            (memory.managed - memory.available) / frames::FRAME_SIZE
+        );
+        Ok(ending)
+    }
+
+    /// Whether Ctrl+C was pressed. Other keys are kept for the shell.
+    fn stop_requested(&mut self) -> bool {
+        while let Some(key) = self.next_key() {
+            if key == Key::Control('c') {
+                self.typed_ahead.clear();
+                return true;
+            }
+            if self.typed_ahead.len() < MAX_TYPED_AHEAD {
+                self.typed_ahead.push_back(key);
+            }
+        }
+        false
     }
 
     fn show_input(&mut self) {

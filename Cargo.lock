@@ -21,16 +21,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "clos-abi"
+version = "0.2.0"
+
+[[package]]
 name = "clos-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "clos-abi",
  "pc-keyboard",
 ]
 
 [[package]]
 name = "clos-kernel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "clos-abi",
  "clos-core",
  "clos-ui",
  "linked_list_allocator",
@@ -41,8 +47,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "clos-programs"
+version = "0.2.0"
+dependencies = [
+ "clos-abi",
+]
+
+[[package]]
 name = "clos-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clos-core",
  "fontdue",

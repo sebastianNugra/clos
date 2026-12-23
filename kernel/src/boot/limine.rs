@@ -107,6 +107,22 @@ pub struct RawFramebuffer {
 }
 
 #[repr(C)]
+struct ModuleResponse {
+    revision: u64,
+    count: u64,
+    modules: *const *const RawFile,
+}
+
+/// The first fields of the file structure. CLOS does not use the others.
+#[repr(C)]
+struct RawFile {
+    revision: u64,
+    address: *const u8,
+    size: u64,
+    path: *const c_char,
+}
+
+#[repr(C)]
 struct MemoryMapResponse {
     revision: u64,
     count: u64,
@@ -150,6 +166,8 @@ limine_static!(".limine_requests", FRAMEBUFFER: Request<FramebufferResponse> =
     Request::new([0x9d58_27dc_d881_dd75, 0xa314_8604_f6fa_b11b]));
 limine_static!(".limine_requests", MEMORY_MAP: Request<MemoryMapResponse> =
     Request::new([0x67cf_3d9d_378a_806f, 0xe304_acdf_c50c_3c62]));
+limine_static!(".limine_requests", MODULES: Request<ModuleResponse> =
+    Request::new([0x3e7e_2797_02be_32af, 0xca1c_4f3b_d128_0cee]));
 limine_static!(".limine_requests", RSDP: Request<ValueResponse> =
     Request::new([0xc5e7_7b6b_397e_7b43, 0x2763_7845_accd_cf3c]));
 limine_static!(".limine_requests", DATE_AT_BOOT: Request<ValueResponse> =
@@ -263,6 +281,23 @@ pub fn framebuffer() -> Option<&'static RawFramebuffer> {
     }
     // SAFETY: the array holds `count >= 1` valid pointers.
     unsafe { (*response.framebuffers).as_ref() }
+}
+
+/// Files that the bootloader loaded besides the kernel, with their paths. There
+/// is no response if there are none.
+pub fn modules() -> impl Iterator<Item = (&'static str, &'static [u8])> {
+    let response = MODULES.response();
+    let count = response.map_or(0, |response| response.count as usize);
+    (0..count).filter_map(move |index| {
+        // SAFETY: the array holds `count` valid pointers to structures that stay
+        // alive for as long as the kernel runs.
+        let file = unsafe { &**response?.modules.add(index) };
+        // SAFETY: the address points to `size` bytes in the direct map. That
+        // memory is of the same kind as the kernel image: CLOS maps it read-only
+        // and never reuses it.
+        let content = unsafe { core::slice::from_raw_parts(file.address, file.size as usize) };
+        Some((string(file.path)?, content))
+    })
 }
 
 /// Memory map entries, or `None` if the bootloader did not provide the map.

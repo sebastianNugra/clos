@@ -4,14 +4,16 @@
 Every test gets its own ISO and its own virtual machine. The tests press keys
 through QEMU's monitor, read the kernel's serial log and take screenshots.
 
-    boot_tests.py <kernel> [--only NAME] [--screenshots DIR] [--jobs N]
+    boot_tests.py <kernel> <programs> [--only NAME] [--screenshots DIR] [--jobs N]
 """
 
 import argparse
 import concurrent.futures
 import json
+import os
 import pathlib
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -85,6 +87,24 @@ class Machine:
             else:
                 return message["return"]
 
+    def look_inside(self):
+        """Registers and mapped memory, as QEMU sees them from the outside."""
+        self.command("stop")
+        try:
+            registers, memory = (
+                self.command("human-monitor-command", **{"command-line": line})
+                for line in ("info registers", "info mem")
+            )
+        finally:
+            self.command("cont")
+        ranges = [
+            (int(start, 16), access)
+            for start, access in re.findall(r"^(\w{16})-\w{16} \w{16} (\S{3})", memory, re.M)
+        ]
+        values = dict(re.findall(r"\b(CPL|CR3|CR4)=(\w+)", registers))
+        values["CS"] = re.search(r"^CS =(\w+)", registers, re.M)[1]
+        return {name: int(value, 16) for name, value in values.items()}, ranges
+
     def wait_for_event(self, name, reason, timeout=15):
         def found():
             return any(
@@ -157,11 +177,12 @@ class Machine:
 TESTS = {}
 
 
-def boot_test(name, cmdline="", resolution="1280x800", uefi=True, **options):
+def boot_test(name, cmdline="", resolution="1280x800", uefi=True, prepare=None, **options):
+    """Registers a test. `prepare` can change the directory with the programs."""
     options = {f"-{key}": value for key, value in options.items()}
 
     def register(function):
-        TESTS[name] = (function, cmdline, resolution, uefi, options)
+        TESTS[name] = (function, cmdline, resolution, uefi, prepare, options)
         return function
 
     return register
@@ -184,7 +205,7 @@ def commands(vm):
             raise Failure(f"boot step did not succeed: {step}")
     time.sleep(0.5)
     vm.screenshot("desktop-dark")
-    vm.run("version", "CLOS 0.1.0")
+    vm.run("version", "CLOS 0.2.0")
     vm.run("info", "Firmware", "UEFI", "Limine", "1280", "PS/2")
     vm.run("memory", "Physical", "MiB in total", "usable")
     vm.run("uptime", " s")
@@ -208,7 +229,7 @@ def commands(vm):
 def editing(vm):
     vm.wait_for_desktop()
     vm.type("vers\t\n")
-    vm.expect("version \nCLOS 0.1.0")
+    vm.expect("version \nCLOS 0.2.0")
     vm.type("eco one")
     for _ in range(5):
         vm.press("left")
@@ -217,7 +238,7 @@ def editing(vm):
     vm.press("up")
     vm.press("up")
     vm.press("ret")
-    vm.expect("version \nCLOS 0.1.0")
+    vm.expect("version \nCLOS 0.2.0")
     vm.type("discarded")
     vm.press("ctrl", "c")
     vm.run("echo kept", "kept")
@@ -357,6 +378,222 @@ def too_little_memory(vm):
     vm.expect("*** Kernel panic: not enough memory for the kernel heap", BOOT_TIMEOUT)
 
 
+KERNEL = 0xFFFF_FFFF_8000_0000
+UPPER_HALF = 0xFFFF_8000_0000_0000
+
+
+def pages_in_use(vm):
+    return int(re.findall(r"ended, (\d+) pages in use", vm.log())[-1])
+
+
+def probe(vm, arguments, *expected):
+    """Runs an experiment and checks that CLOS goes on without losing memory."""
+    vm.run(f"run probe {arguments}", "probe started", *expected)
+    vm.run("echo still here", "still here")
+    if "NOT STOPPED" in vm.log():
+        raise Failure(f"nobody stopped the program: {arguments}")
+
+
+@boot_test("programs", cmdline="clos.mirror")
+def programs(vm):
+    vm.wait_for_desktop()
+    vm.run("ls /programs", "hello", "read-only", "probe", "read-only")
+    vm.run("run hello", "Hello from user mode!", "in ring 3", "CLOS 0.2.0", "pages in use")
+    pages = pages_in_use(vm)
+    vm.run("run hello one  two", "You said: one two", "pages in use")
+    vm.run("run probe", "Usage", "read kernel memory", "pages in use")
+    vm.screenshot("programs")
+    vm.run("run probe exit", "probe ended with code 7.")
+    vm.run("run probe panic", "panic: as requested", "probe ended with code 101.")
+    for _ in range(2):
+        vm.run("run probe clean", "0 bytes were left behind.", "pages in use")
+    if pages_in_use(vm) != pages:
+        raise Failure(f"{pages} pages were in use, now {pages_in_use(vm)}")
+    vm.run("run nothing", "no such file")
+    vm.run("run /README", "only the programs in /programs can be run")
+    vm.run("audit", "allowed", "run hello")
+
+
+@boot_test("programs-bios", cmdline="clos.mirror", uefi=False, m="64M")
+def programs_bios(vm):
+    vm.wait_for_desktop()
+    vm.run("run hello", "in ring 3", "pages in use")
+    probe(vm, "read", "error=0x5 ", "pages in use")
+
+
+@boot_test("ring-3", cmdline="clos.mirror")
+def ring_3(vm):
+    """QEMU confirms from the outside what the kernel and the program say."""
+    vm.wait_for_desktop()
+    kernel, memory = vm.look_inside()
+    if kernel["CPL"] != 0 or any(start < UPPER_HALF or "u" in access for start, access in memory):
+        raise Failure(f"the kernel should be alone: {kernel} {memory}")
+
+    vm.run("run probe loop", "probe started")
+    for _ in range(40):
+        program, memory = vm.look_inside()
+        if program["CPL"] == 3:
+            break
+        time.sleep(0.05)
+    if program["CPL"] != 3 or program["CS"] & 3 != 3:
+        raise Failure(f"the program does not run in ring 3: {program}")
+    if program["CR3"] == kernel["CR3"]:
+        raise Failure("the program shares the address space of the kernel")
+    lower = [access for start, access in memory if start < UPPER_HALF]
+    upper = [access for start, access in memory if start >= UPPER_HALF]
+    if not lower or not all(access.startswith("u") for access in lower):
+        raise Failure(f"the program has no memory of its own: {memory}")
+    if not upper or any("u" in access for access in upper):
+        raise Failure(f"the program can reach the kernel: {memory}")
+
+    vm.press("ctrl", "c")
+    vm.expect("probe was stopped.")
+    after, _ = vm.look_inside()
+    if after["CPL"] != 0 or after["CR3"] != kernel["CR3"]:
+        raise Failure(f"the kernel did not come back: {after}")
+    vm.run("run probe flood", "All work and no play")
+    time.sleep(1)
+    vm.press("ctrl", "c")
+    vm.expect("probe was stopped.")
+    vm.run("echo still here", "still here")
+    vm.run("audit", "stopped", "operator", "probe")
+
+
+# The error codes are those of the CPU. Bit 0 means that the page exists and its
+# protection stopped the access, bit 1 a write, bit 2 that it came from ring 3
+# and bit 4 an instruction fetch.
+READ, WRITE, EXECUTE = "error=0x5 ", "error=0x7 ", "error=0x15 "
+
+
+def memory_attacks(vm, attacks):
+    vm.wait_for_desktop()
+    vm.run("run hello", "pages in use")
+    pages = pages_in_use(vm)
+    for arguments, error, message in attacks:
+        probe(vm, arguments, "page fault (vector 14) " + error, "pages in use", message)
+    if pages_in_use(vm) != pages:
+        raise Failure(f"{pages} pages were in use, now {pages_in_use(vm)}")
+    vm.run("audit", "stopped", "program", "probe: page fault at 0x")
+
+
+def kernel_attacks(vm):
+    memory_attacks(vm, (
+        ("read", READ, "it tried to read protected memory at 0xffffffff80000000."),
+        ("write", WRITE, "it tried to write to protected memory"),
+        ("execute", EXECUTE, "it tried to run protected memory"),
+        ("execute ffffffff80001000", EXECUTE, "protected memory at 0xffffffff80001000."),
+        # The direct map, and the stack that the kernel uses for this program.
+        ("read ffff800000100000", READ, "protected memory"),
+        ("write ffff800000100000", WRITE, "protected memory"),
+        ("read ffffff0000004000", READ, "protected memory"),
+        ("write ffffff0000004000", WRITE, "protected memory"),
+    ))  # fmt: skip
+    vm.screenshot("isolation")
+
+
+def program_attacks(vm):
+    memory_attacks(vm, (
+        ("read 0", "error=0x4 ", "memory that does not exist at 0x0."),
+        ("write-code", WRITE, "protected memory at 0x40"),
+        ("execute-data", EXECUTE, "it tried to run protected memory"),
+        ("stack", "error=0x6 ", "memory that does not exist"),
+    ))  # fmt: skip
+
+
+boot_test("attacks-on-kernel", cmdline="clos.mirror")(kernel_attacks)
+boot_test("attacks-on-itself", cmdline="clos.mirror")(program_attacks)
+
+
+@boot_test("attacks-with-smap", cmdline="clos.mirror", cpu="max")
+def attacks_with_smap(vm):
+    """The same with the protections that the default CPU of QEMU lacks."""
+    vm.expect("SMEP is on", BOOT_TIMEOUT)
+    vm.expect("SMAP is on")
+    vm.expect("UMIP is on")
+    kernel_attacks(vm)
+    registers, _ = vm.look_inside()
+    for bit, name in ((11, "UMIP"), (20, "SMEP"), (21, "SMAP")):
+        if not registers["CR4"] >> bit & 1:
+            raise Failure(f"{name} is off")
+
+
+@boot_test("instruction-attacks", cmdline="clos.mirror")
+def instruction_attacks(vm):
+    vm.wait_for_desktop()
+    protection = "general protection fault (vector 13)"
+    for arguments, fault, message in (
+        ("halt", protection, "only the kernel may use"),
+        ("interrupts", protection, "only the kernel may use"),
+        ("port", protection, "only the kernel may use"),
+        ("page-tables", protection, "only the kernel may use"),
+        ("timer", protection, "only the kernel may use"),
+        ("syscall", "invalid opcode (vector 6)", "does not exist"),
+        ("float", "device not available (vector 7)", "floating point"),
+        ("vector", "invalid opcode (vector 6)", "does not exist"),
+        ("divide", "divide error (vector 0)", "divided by zero"),
+    ):
+        probe(vm, arguments, fault, "pages in use", message)
+    vm.run("run hello", "Hello from user mode!")
+
+
+@boot_test("system-calls", cmdline="clos.mirror")
+def system_calls(vm):
+    vm.wait_for_desktop()
+    vm.run("run probe calls", "two pages\n", "end\n", "25 of 25 answers are right.", "pages in use")
+    if "WRONG" in vm.log():
+        raise Failure("a system call gave a wrong answer")
+    vm.screenshot("system-calls")
+    vm.run("audit", "denied", "program", "probe: control power")
+    vm.run("run hello", "Hello from user mode!")
+
+
+def damage_programs(directory):
+    good = (directory / "hello").read_bytes()
+
+    def changed(offset, value, size):
+        return good[:offset] + value.to_bytes(size, "little") + good[offset + size :]
+
+    first_header = int.from_bytes(good[32:40], "little")
+    for name, content in {
+        "empty": b"",
+        "text": b"#!/bin/sh\necho hello\n",
+        "half": good[: len(good) // 2],
+        "header": good[:40],
+        "object": changed(16, 1, 2),
+        "kernel": changed(first_header + 16, KERNEL, 8),
+        "null": changed(first_header + 16, 0, 8),
+        "huge": changed(first_header + 40, 1 << 40, 8),
+        "writable": changed(first_header + 4, 7, 4),
+        "start": changed(24, KERNEL, 8),
+        "large": good + bytes(64 * 1024),
+    }.items():
+        (directory / name).write_bytes(content)
+
+
+@boot_test("damaged-programs", cmdline="clos.mirror", prepare=damage_programs)
+def damaged_programs(vm):
+    vm.expect("program large: the file would be too large", BOOT_TIMEOUT)
+    vm.expect("[warn] Preparing files: a program could not be stored")
+    vm.wait_for_desktop()
+    for name, problem in (
+        ("empty", "not a program"),
+        ("text", "not a program"),
+        ("half", "the program is incomplete"),
+        ("header", "the program is incomplete"),
+        ("object", "not a program for CLOS"),
+        ("kernel", "the program is damaged"),
+        ("null", "the program is damaged"),
+        ("huge", "the program is damaged"),
+        ("writable", "the program could change its own code"),
+        ("start", "the program has no valid start"),
+        ("large", "no such file"),
+    ):
+        vm.run(f"run {name}", f"{name}: {problem}")
+    if " started, " in vm.log():
+        raise Failure("a damaged program was started")
+    vm.run("run hello", "Hello from user mode!", "pages in use")
+
+
 def fault_test(fault, *messages):
     @boot_test(f"fault-{fault}", cmdline=f"clos.test={fault}")
     def test(vm):
@@ -382,15 +619,18 @@ fault_test("stack-overflow", "Kernel stack overflow")
 fault_test("invalid-opcode", "invalid opcode (vector 6)")
 
 
-def run_test(name, kernel, screenshots):
-    function, cmdline, resolution, uefi, options = TESTS[name]
+def run_test(name, kernel, programs, screenshots):
+    function, cmdline, resolution, uefi, prepare, options = TESTS[name]
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="clos-") as directory:
         directory = pathlib.Path(directory)
         iso = directory / "clos.iso"
+        if prepare:
+            programs = shutil.copytree(programs, directory / "programs")
+            prepare(programs)
         script = str(ROOT / "scripts/make-iso.sh")
         subprocess.run(
-            ["sh", script, str(kernel), str(iso), cmdline, resolution],
+            ["sh", script, str(kernel), str(programs), str(iso), cmdline, resolution],
             check=True, stdout=subprocess.DEVNULL,
         )  # fmt: skip
         vm = Machine(directory, iso, screenshots, name, uefi, options)
@@ -415,9 +655,12 @@ def run_test(name, kernel, screenshots):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("kernel", type=pathlib.Path)
+    parser.add_argument("programs", type=pathlib.Path)
     parser.add_argument("--only", action="append", choices=TESTS, metavar="NAME")
     parser.add_argument("--screenshots", type=pathlib.Path)
-    parser.add_argument("--jobs", type=int, default=6)
+    # Every virtual machine keeps about one processor busy.
+    jobs = min(max((os.cpu_count() or 1) - 2, 2), 12)
+    parser.add_argument("--jobs", type=int, default=jobs)
     arguments = parser.parse_args()
     screenshots = arguments.screenshots
     if screenshots:
@@ -428,7 +671,13 @@ def main():
     failed = 0
     with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
         jobs = {
-            pool.submit(run_test, name, arguments.kernel.resolve(), screenshots): name
+            pool.submit(
+                run_test,
+                name,
+                arguments.kernel.resolve(),
+                arguments.programs.resolve(),
+                screenshots,
+            ): name
             for name in names
         }
         for job in concurrent.futures.as_completed(jobs):

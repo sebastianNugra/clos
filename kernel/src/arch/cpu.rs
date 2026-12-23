@@ -1,6 +1,57 @@
-//! CPU identification.
+//! CPU identification and protection features.
 
-use core::arch::x86_64::__cpuid;
+use core::arch::x86_64::{__cpuid, __cpuid_count};
+
+use x86_64::registers::control::{Cr0, Cr0Flags, Cr4, Cr4Flags};
+use x86_64::registers::model_specific::{Efer, EferFlags, Msr};
+
+/// Sets up what programs can and cannot do with the CPU, besides memory.
+///
+/// Returns the names of the protections that not every CPU has, and whether they
+/// are on now. They are a second line of defense: programs are isolated without
+/// them too.
+///
+/// # Safety
+///
+/// Must run on the boot CPU while no page of the kernel is accessible to
+/// programs.
+pub unsafe fn protect() -> [(&'static str, bool); 3] {
+    const IA32_SYSENTER_CS: u32 = 0x174;
+    let (ebx, ecx) = if __cpuid(0).eax >= 7 {
+        let features = __cpuid_count(7, 0);
+        (features.ebx, features.ecx)
+    } else {
+        (0, 0)
+    };
+    // The kernel cannot run or use the memory of programs by mistake, and
+    // programs cannot ask where the descriptor tables are.
+    let smep = ebx & 1 << 7 != 0;
+    let smap = ebx & 1 << 20 != 0;
+    let umip = ecx & 1 << 2 != 0;
+    // SAFETY: the kernel is compiled without floating point and vector
+    // instructions and does not use the memory of programs through their
+    // addresses, so none of this changes how it runs.
+    unsafe {
+        Cr0::update(|flags| {
+            // Read-only pages are read-only for the kernel too.
+            flags.insert(Cr0Flags::WRITE_PROTECT);
+            // CLOS does not save the state of the floating point unit, so
+            // programs cannot have one. Otherwise they could see each other's.
+            flags.insert(Cr0Flags::EMULATE_COPROCESSOR);
+            flags.remove(Cr0Flags::MONITOR_COPROCESSOR | Cr0Flags::TASK_SWITCHED);
+        });
+        Cr4::update(|flags| {
+            flags.remove(Cr4Flags::OSFXSR | Cr4Flags::OSXSAVE | Cr4Flags::FSGSBASE);
+            flags.set(Cr4Flags::SUPERVISOR_MODE_EXECUTION_PROTECTION, smep);
+            flags.set(Cr4Flags::SUPERVISOR_MODE_ACCESS_PREVENTION, smap);
+            flags.set(Cr4Flags::USER_MODE_INSTRUCTION_PREVENTION, umip);
+        });
+        // System calls enter through an interrupt gate only.
+        Efer::update(|flags| flags.remove(EferFlags::SYSTEM_CALL_EXTENSIONS));
+        Msr::new(IA32_SYSENTER_CS).write(0);
+    }
+    [("SMEP", smep), ("SMAP", smap), ("UMIP", umip)]
+}
 
 /// CPU brand string, as reported by the processor.
 #[derive(Clone, Copy)]

@@ -1,6 +1,6 @@
 //! Virtual filesystem interface.
 //!
-//! The shell only talks to [`FileSystem`]. Version 0.1 has one implementation,
+//! The shell only talks to [`FileSystem`]. There is one implementation,
 //! [`RamFs`](crate::ramfs::RamFs); a driver for persistent storage would be
 //! another one.
 

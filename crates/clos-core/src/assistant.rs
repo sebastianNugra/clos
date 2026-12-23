@@ -1,6 +1,6 @@
 //! Interface for an AI assistant, with an offline stand-in as its only provider.
 //!
-//! There is no model and no network behind this in version 0.1. What is real is
+//! There is no model and no network behind this. What is real is
 //! the path every request takes: a provider can only *propose* the use of a
 //! registered tool, and the proposal is untrusted input that is validated,
 //! checked against the security policy and audited before anything runs.

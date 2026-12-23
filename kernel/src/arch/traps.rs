@@ -7,23 +7,25 @@ use core::arch::global_asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use spin::Once;
-use x86_64::VirtAddr;
 use x86_64::registers::control::Cr2;
 use x86_64::structures::idt::InterruptDescriptorTable;
+use x86_64::{PrivilegeLevel, VirtAddr};
 
-use super::{gdt, pic, timer};
+use super::{gdt, pic, timer, user};
 use crate::drivers::keyboard;
 
 /// Vectors 0..32 are CPU exceptions, 32..48 the sixteen PIC lines.
 const VECTOR_COUNT: usize = 48;
 
+const VECTOR_NMI: u64 = 2;
 pub const VECTOR_BREAKPOINT: u64 = 3;
 const VECTOR_DOUBLE_FAULT: u64 = 8;
-const VECTOR_PAGE_FAULT: u64 = 14;
+pub const VECTOR_PAGE_FAULT: u64 = 14;
+const VECTOR_MACHINE_CHECK: u64 = 18;
 
 /// CPU state at the time of the trap, in the order the stubs push it.
 #[repr(C)]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TrapFrame {
     pub r15: u64,
     pub r14: u64,
@@ -49,10 +51,21 @@ pub struct TrapFrame {
     pub ss: u64,
 }
 
+impl TrapFrame {
+    /// Whether the CPU was in user mode.
+    pub fn is_from_program(&self) -> bool {
+        self.cs & 0b11 == PrivilegeLevel::Ring3 as u64
+    }
+}
+
 // Every stub leaves the same layout behind: the CPU pushes an error code for
 // some exceptions only, so the others push a zero in its place. The CPU aligns
 // the stack to 16 bytes before pushing its frame, and 22 quadwords keep it
 // aligned for the call.
+//
+// A program can set flags that must not affect the kernel: the direction of
+// string instructions, and AC, which switches SMAP off. The gates leave
+// both alone, so the common path resets all flags. Interrupts stay disabled.
 global_asm!(
     r#"
     .altmacro
@@ -76,6 +89,7 @@ global_asm!(
         trap_stub %i
         .set i, i + 1
     .endr
+    trap_stub {system_call}
 
     .align 16
     trap_common:
@@ -94,7 +108,8 @@ global_asm!(
         push r13
         push r14
         push r15
-        cld
+        push 2
+        popfq
         mov rdi, rsp
         call {dispatch}
         pop r15
@@ -124,15 +139,17 @@ global_asm!(
         trap_entry %i
         .set i, i + 1
     .endr
+    trap_entry {system_call}
     .noaltmacro
     .text
     "#,
     count = const VECTOR_COUNT,
+    system_call = const clos_abi::VECTOR,
     dispatch = sym trap_dispatch,
 );
 
 unsafe extern "C" {
-    static TRAP_STUBS: [u64; VECTOR_COUNT];
+    static TRAP_STUBS: [u64; VECTOR_COUNT + 1];
 }
 
 static IDT: Once<InterruptDescriptorTable> = Once::new();
@@ -146,7 +163,8 @@ static BREAKPOINTS: AtomicU64 = AtomicU64::new(0);
 pub unsafe fn init() {
     let idt = IDT.call_once(|| {
         let mut idt = InterruptDescriptorTable::new();
-        // SAFETY: the table is defined in this file with `VECTOR_COUNT` entries.
+        // SAFETY: the table is defined in this file with one entry per vector
+        // below `VECTOR_COUNT`, and the one for system calls at the end.
         let stub = |vector: usize| VirtAddr::new(unsafe { TRAP_STUBS[vector] });
         macro_rules! exceptions {
             ($($vector:literal => $field:ident $(on $stack:expr)?;)*) => {
@@ -188,6 +206,10 @@ pub unsafe fn init() {
             // SAFETY: IRQ stubs push a zero error code, as the common path expects.
             unsafe { idt[vector as u8].set_handler_addr(stub(vector)) };
         }
+        // SAFETY: this stub pushes a zero error code as well. It is the only gate
+        // that programs may use. Like the others, it disables interrupts.
+        unsafe { idt[clos_abi::VECTOR].set_handler_addr(stub(VECTOR_COUNT)) }
+            .set_privilege_level(PrivilegeLevel::Ring3);
         idt
     });
     idt.load();
@@ -195,18 +217,43 @@ pub unsafe fn init() {
 
 /// Common entry point for every exception and interrupt.
 extern "C" fn trap_dispatch(frame: &TrapFrame) {
+    if frame.is_from_program() && !is_hardware_failure(frame.vector) {
+        let fault_address = Cr2::read_raw();
+        if let Some(line) = irq_line(frame.vector) {
+            irq(line);
+        }
+        // SAFETY: the frame came from a program, so `user::run` is waiting for
+        // it, and this handler holds no locks and has nothing left to do.
+        unsafe { user::leave(frame, fault_address) }
+    }
     match frame.vector {
         VECTOR_BREAKPOINT => {
             BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
         }
-        vector if vector >= u64::from(pic::FIRST_VECTOR) => {
-            irq(vector as u8 - pic::FIRST_VECTOR);
-        }
         VECTOR_PAGE_FAULT | VECTOR_DOUBLE_FAULT => {
             crate::panic::fatal_exception(frame, Some(Cr2::read_raw()))
         }
-        _ => crate::panic::fatal_exception(frame, None),
+        vector => match irq_line(vector) {
+            Some(line) => irq(line),
+            None => crate::panic::fatal_exception(frame, None),
+        },
     }
+}
+
+/// Problems of the machine or the kernel, whoever was running at that moment.
+fn is_hardware_failure(vector: u64) -> bool {
+    matches!(
+        vector,
+        VECTOR_NMI | VECTOR_DOUBLE_FAULT | VECTOR_MACHINE_CHECK
+    )
+}
+
+/// Which PIC line a vector belongs to, if it is not an exception or a call.
+pub fn irq_line(vector: u64) -> Option<u8> {
+    let first = u64::from(pic::FIRST_VECTOR);
+    (first..VECTOR_COUNT as u64)
+        .contains(&vector)
+        .then(|| (vector - first) as u8)
 }
 
 fn irq(line: u8) {

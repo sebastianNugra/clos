@@ -123,6 +123,14 @@ pub fn memory_map() -> impl Iterator<Item = MemoryRegion> + Clone {
     limine::memory_regions().into_iter().flatten()
 }
 
+/// Names and contents of the programs on the ISO, as far as they are readable.
+pub fn programs() -> impl Iterator<Item = (&'static str, &'static [u8])> {
+    limine::modules().map(|(path, content)| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        (name, content)
+    })
+}
+
 /// Whether `[address, address + length)` lies inside one region that the
 /// bootloader mapped in the direct map and that may hold firmware tables.
 pub fn is_mapped_table(address: u64, length: u64) -> bool {

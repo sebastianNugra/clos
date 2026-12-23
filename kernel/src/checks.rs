@@ -9,7 +9,7 @@ use crate::memory::{frames, paging, physical_to_virtual};
 
 pub type Check = Result<(), &'static str>;
 
-/// Code is read-only, data is not executable and the stack is guarded.
+/// The kernel runs on its own page tables, which follow the rules.
 pub fn memory_protection() -> Check {
     paging::check()
 }
@@ -87,6 +87,14 @@ pub fn provoke(fault: &str) {
             let code = provoke as fn(&str) as *mut u8;
             // SAFETY: as above, the page is read-only.
             unsafe { code.write_volatile(0xc3) };
+        }
+        "write-code-alias" => {
+            let code = provoke as fn(&str) as usize as u64;
+            let physical = paging::translate(code).expect("code is mapped").physical;
+            let alias = physical_to_virtual(physical) as *mut u8;
+            // SAFETY: as above. The direct map leads to the same code, but it is
+            // read-only there too.
+            unsafe { alias.write_volatile(0xc3) };
         }
         "execute-data" => {
             const RETURN: u8 = 0xc3;

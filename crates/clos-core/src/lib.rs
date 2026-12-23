@@ -15,6 +15,7 @@ pub mod frames;
 pub mod input;
 pub mod keyboard;
 pub mod line;
+pub mod paging;
 pub mod queue;
 pub mod ramfs;
 pub mod security;

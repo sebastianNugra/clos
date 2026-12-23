@@ -25,7 +25,7 @@ pub enum InitError {
 /// room for it.
 ///
 /// Only regions marked usable are ever handed out. Bootloader memory is left
-/// alone because the active page tables and the boot responses live there.
+/// alone because the boot responses live there.
 ///
 /// # Safety
 ///
@@ -90,13 +90,24 @@ pub fn allocate() -> Option<u64> {
     with(|bitmap| bitmap.allocate())?.map(|frame| frame as u64 * FRAME_SIZE)
 }
 
+/// Allocates one frame filled with zeros, so that nothing leaks from its last use.
+pub fn allocate_zeroed() -> Option<u64> {
+    let frame = allocate()?;
+    // SAFETY: the frame was just allocated, so nobody else uses it, and usable
+    // memory is mapped read-write in the direct map.
+    unsafe {
+        (physical_to_virtual(frame) as *mut u8).write_bytes(0, FRAME_SIZE as usize);
+    }
+    Some(frame)
+}
+
 /// Allocates physically contiguous memory of at least `bytes` bytes.
 pub fn allocate_contiguous(bytes: u64) -> Option<u64> {
     let count = bytes.div_ceil(FRAME_SIZE) as usize;
     with(|bitmap| bitmap.allocate_contiguous(count))?.map(|frame| frame as u64 * FRAME_SIZE)
 }
 
-/// Returns a frame obtained from [`allocate`].
+/// Returns a frame obtained from [`allocate`] or [`allocate_zeroed`].
 pub fn free(address: u64) -> Result<(), FreeError> {
     with(|bitmap| bitmap.free((address / FRAME_SIZE) as usize))
         .unwrap_or(Err(FreeError::NotManaged))

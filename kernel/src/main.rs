@@ -126,7 +126,7 @@ fn init_memory(info: &BootInfo) {
     // SAFETY: each of these runs once, in the order they document.
     let result = unsafe {
         memory::frames::init().expect("no usable memory");
-        memory::paging::harden().expect("cannot harden the page tables");
+        memory::paging::init().expect("cannot build the page tables");
         memory::heap::init(BASE_HEAP + screen)
     };
     result.expect("not enough memory for the kernel heap");

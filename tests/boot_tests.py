@@ -376,6 +376,7 @@ fault_test("page-fault", "page fault (vector 14) at address 0x0000000000000010")
 # The error codes prove the reason: bit 0 is a protection violation, bit 1 a
 # write and bit 4 an instruction fetch.
 fault_test("write-code", "page fault (vector 14)", "error=0x3 ")
+fault_test("write-code-alias", "page fault (vector 14)", "error=0x3 ")
 fault_test("execute-data", "page fault (vector 14)", "error=0x11 ")
 fault_test("stack-overflow", "Kernel stack overflow")
 fault_test("invalid-opcode", "invalid opcode (vector 6)")

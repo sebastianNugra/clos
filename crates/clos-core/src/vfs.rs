@@ -48,7 +48,9 @@ pub struct Path {
 
 impl Path {
     pub const fn root() -> Self {
-        Self { components: Vec::new() }
+        Self {
+            components: Vec::new(),
+        }
     }
 
     /// Interprets `input` relative to this path. Going above the root stays at
@@ -166,7 +168,11 @@ mod tests {
             ("//etc///motd/", "/etc/motd"),
             ("/a/./b/../c", "/a/c"),
         ] {
-            assert_eq!(home.resolve(input).unwrap().to_string(), expected, "{input}");
+            assert_eq!(
+                home.resolve(input).unwrap().to_string(),
+                expected,
+                "{input}"
+            );
         }
     }
 

@@ -79,7 +79,14 @@ impl Font {
     }
 
     /// Draws one character at an exact position, for character grids.
-    pub fn draw_character(&self, canvas: &mut Canvas, x: i32, y: i32, character: char, color: Color) {
+    pub fn draw_character(
+        &self,
+        canvas: &mut Canvas,
+        x: i32,
+        y: i32,
+        character: char,
+        color: Color,
+    ) {
         if let Some(glyph) = self.glyph(character) {
             self.draw_glyph(canvas, glyph, x, y, color, 255);
         }
@@ -94,7 +101,9 @@ impl Font {
     pub fn fit<'t>(&self, text: &'t str, width: i32) -> &'t str {
         let mut advance = 0;
         for (index, character) in text.char_indices() {
-            advance += self.glyph(character).map_or(0, |glyph| i32::from(glyph.advance));
+            advance += self
+                .glyph(character)
+                .map_or(0, |glyph| i32::from(glyph.advance));
             if advance > width * 64 {
                 return text[..index].trim_end();
             }

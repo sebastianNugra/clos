@@ -54,7 +54,14 @@ impl Splash<'_> {
         let name = "CLOS";
         let name_alpha = ease_out(self.elapsed_ms.saturating_sub(REVEAL_MS / 3), REVEAL_MS);
         let name_x = center - font::WORDMARK.measure(name) / 2;
-        font::WORDMARK.draw_alpha(canvas, name_x, stage.y + 146, name, theme.strong, name_alpha);
+        font::WORDMARK.draw_alpha(
+            canvas,
+            name_x,
+            stage.y + 146,
+            name,
+            theme.strong,
+            name_alpha,
+        );
 
         let bar = Rect::new(center - 90, stage.y + 240, 180, 3);
         canvas.fill(bar, theme.border);
@@ -94,7 +101,12 @@ mod tests {
         let mut pixels = vec![0; 320 * 200];
         let mut canvas = Canvas::new(&mut pixels, 320, 200, 320);
         Splash::prepare(&mut canvas, theme);
-        let splash = Splash { elapsed_ms: 5000, done: 3, steps: 0, message: "A message" };
+        let splash = Splash {
+            elapsed_ms: 5000,
+            done: 3,
+            steps: 0,
+            message: "A message",
+        };
         splash.draw(&mut canvas, theme);
     }
 }

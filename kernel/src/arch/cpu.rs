@@ -25,10 +25,10 @@ impl Brand {
 pub fn brand() -> Brand {
     let mut bytes = [0; 48];
     if __cpuid(0x8000_0000).eax >= 0x8000_0004 {
-        for (leaf, chunk) in (0x8000_0002u32..).zip(bytes.chunks_exact_mut(16)) {
+        for (leaf, chunk) in (0x8000_0002u32..).zip(bytes.as_chunks_mut::<16>().0) {
             let result = __cpuid(leaf);
             let registers = [result.eax, result.ebx, result.ecx, result.edx];
-            for (register, target) in registers.iter().zip(chunk.chunks_exact_mut(4)) {
+            for (register, target) in registers.iter().zip(chunk.as_chunks_mut::<4>().0) {
                 target.copy_from_slice(&register.to_le_bytes());
             }
         }

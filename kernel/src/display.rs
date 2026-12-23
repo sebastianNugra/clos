@@ -124,7 +124,10 @@ struct Text {
 
 impl Text {
     fn format(args: fmt::Arguments) -> Self {
-        let mut text = Self { bytes: [0; 512], length: 0 };
+        let mut text = Self {
+            bytes: [0; 512],
+            length: 0,
+        };
         let _ = text.write_fmt(args);
         text
     }

@@ -13,7 +13,12 @@ pub struct Rect {
 
 impl Rect {
     pub const fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
-        Self { x, y, width, height }
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     pub const fn right(&self) -> i32 {
@@ -110,7 +115,11 @@ impl<'a> Canvas<'a> {
         }
         for y in visible.y..visible.bottom() {
             let start = y as usize * self.stride + visible.x as usize;
-            f(visible.x, y, &mut self.pixels[start..start + visible.width as usize]);
+            f(
+                visible.x,
+                y,
+                &mut self.pixels[start..start + visible.width as usize],
+            );
         }
     }
 
@@ -127,7 +136,15 @@ impl<'a> Canvas<'a> {
     }
 
     /// Blends `color` through a coverage mask whose rows are `width` wide.
-    pub fn blend_mask(&mut self, x: i32, y: i32, mask: &[u8], width: usize, color: Color, alpha: u8) {
+    pub fn blend_mask(
+        &mut self,
+        x: i32,
+        y: i32,
+        mask: &[u8],
+        width: usize,
+        color: Color,
+        alpha: u8,
+    ) {
         let height = mask.len() / width.max(1);
         let rect = Rect::new(x, y, width as i32, height as i32);
         self.rows(rect, |row_x, row_y, row| {
@@ -153,7 +170,9 @@ impl<'a> Canvas<'a> {
         self.rows(bounds, |row_x, y, row| {
             for (x, pixel) in (row_x..).zip(row) {
                 let hits = (0..16)
-                    .filter(|sample| inside(x * 8 + (sample % 4) * 2 + 1, y * 8 + (sample / 4) * 2 + 1))
+                    .filter(|sample| {
+                        inside(x * 8 + (sample % 4) * 2 + 1, y * 8 + (sample / 4) * 2 + 1)
+                    })
                     .count() as u32;
                 if hits > 0 {
                     let coverage = (hits * 255 / 16) as u8;
@@ -166,7 +185,12 @@ impl<'a> Canvas<'a> {
     /// Fills a rectangle with rounded corners.
     pub fn fill_rounded(&mut self, rect: Rect, radius: i32, color: Color, alpha: u8) {
         let radius = radius.min(rect.width / 2).min(rect.height / 2).max(0);
-        let middle = Rect::new(rect.x, rect.y + radius, rect.width, rect.height - 2 * radius);
+        let middle = Rect::new(
+            rect.x,
+            rect.y + radius,
+            rect.width,
+            rect.height - 2 * radius,
+        );
         self.fill_alpha(middle, color, alpha);
         for (y, center_y) in [
             (rect.y, rect.y + radius),
@@ -294,7 +318,11 @@ mod tests {
             canvas.fill_rounded(Rect::new(0, 0, 20, 20), 6, WHITE, 100);
         });
         assert_eq!(pixels[10 * 20 + 10], blend(BLACK, WHITE, 100));
-        assert!(pixels.iter().all(|&pixel| pixel <= blend(BLACK, WHITE, 100)));
+        assert!(
+            pixels
+                .iter()
+                .all(|&pixel| pixel <= blend(BLACK, WHITE, 100))
+        );
     }
 
     #[test]
@@ -302,12 +330,18 @@ mod tests {
         let mask: Vec<u8> = (1..=16).map(|value| value * 15).collect();
         let whole = draw(4, 4, |canvas| canvas.blend_mask(0, 0, &mask, 4, WHITE, 255));
         for (dx, dy) in [(-2, 0), (2, 0), (0, -2), (0, 2), (-1, -3)] {
-            let moved = draw(4, 4, |canvas| canvas.blend_mask(dx, dy, &mask, 4, WHITE, 255));
+            let moved = draw(4, 4, |canvas| {
+                canvas.blend_mask(dx, dy, &mask, 4, WHITE, 255)
+            });
             for y in 0..4 {
                 for x in 0..4 {
                     let (from_x, from_y) = (x - dx, y - dy);
                     let inside = (0..4).contains(&from_x) && (0..4).contains(&from_y);
-                    let expected = if inside { whole[(from_y * 4 + from_x) as usize] } else { BLACK };
+                    let expected = if inside {
+                        whole[(from_y * 4 + from_x) as usize]
+                    } else {
+                        BLACK
+                    };
                     assert_eq!(moved[(y * 4 + x) as usize], expected);
                 }
             }

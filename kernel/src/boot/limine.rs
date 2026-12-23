@@ -250,7 +250,9 @@ pub fn rsdp_address() -> Option<u64> {
 }
 
 pub fn boot_timestamp() -> Option<i64> {
-    DATE_AT_BOOT.response().map(|response| response.value as i64)
+    DATE_AT_BOOT
+        .response()
+        .map(|response| response.value as i64)
 }
 
 /// The first framebuffer, if there is one.

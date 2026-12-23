@@ -105,7 +105,9 @@ impl BootInfo {
 
     /// Whether `flag` appears as a word of its own on the kernel command line.
     pub fn has_flag(&self, flag: &str) -> bool {
-        self.cmdline.split_ascii_whitespace().any(|word| word == flag)
+        self.cmdline
+            .split_ascii_whitespace()
+            .any(|word| word == flag)
     }
 
     /// Value of a `key=value` word on the kernel command line.

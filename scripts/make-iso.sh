@@ -7,10 +7,19 @@ output=$2
 cmdline=${3:-}
 resolution=${4:-1280x800}
 
+# A fixed date makes equal inputs produce identical images.
+: "${SOURCE_DATE_EPOCH:=1797984000}"
+export SOURCE_DATE_EPOCH
+
 cd "$(dirname "$0")/.."
 limine=build/limine
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
+
+if grep -q -a -F "$HOME/" "$kernel"; then
+    echo "The kernel contains paths below $HOME. Build it with 'make kernel'." >&2
+    exit 1
+fi
 
 mkdir -p "$root/boot/limine" "$root/EFI/BOOT" "$root/licenses"
 cp "$kernel" "$root/boot/clos-kernel"
@@ -25,6 +34,8 @@ cp THIRD_PARTY.md "$root/licenses/"
 cp "$limine/LICENSE" "$root/licenses/Limine.txt"
 cp "$limine/3RDPARTY.md" "$root/licenses/Limine-third-party.md"
 cp crates/clos-ui/assets/OFL-*.txt "$root/licenses/"
+
+find "$root" -exec touch --no-dereference --date="@$SOURCE_DATE_EPOCH" {} +
 
 mkdir -p "$(dirname "$output")"
 rm -f "$output"

@@ -174,8 +174,12 @@ impl Shell {
             }
             Err(Failure::Denied(capability)) => {
                 let detail = format!("{name}: {}", capability.name());
-                self.audit
-                    .record(system.uptime_ms(), Subject::Operator, Outcome::Denied, &detail);
+                self.audit.record(
+                    system.uptime_ms(),
+                    Subject::Operator,
+                    Outcome::Denied,
+                    &detail,
+                );
                 out.line(Style::Error, "The security policy does not allow this.");
             }
             Err(Failure::Message(message)) => out.line(Style::Error, &message),
@@ -198,16 +202,23 @@ impl Shell {
         let start = line.rfind(' ').map_or(0, |space| space + 1);
         let (before, word) = line.split_at(start);
         if before.trim().is_empty() {
-            let names = COMMANDS.iter().map(|command| (command.name.to_string(), ' '));
+            let names = COMMANDS
+                .iter()
+                .map(|command| (command.name.to_string(), ' '));
             return Some(format!("{before}{}", complete_from(word, names)?));
         }
         let name_start = word.rfind('/').map_or(0, |slash| slash + 1);
         let (parent, name) = word.split_at(name_start);
         let directory = self.directory.resolve(parent).ok()?;
-        let entries = self.storage.list(&directory).ok()?.into_iter().map(|entry| {
-            let is_directory = entry.metadata.kind == NodeKind::Directory;
-            (entry.name, if is_directory { '/' } else { ' ' })
-        });
+        let entries = self
+            .storage
+            .list(&directory)
+            .ok()?
+            .into_iter()
+            .map(|entry| {
+                let is_directory = entry.metadata.kind == NodeKind::Directory;
+                (entry.name, if is_directory { '/' } else { ' ' })
+            });
         Some(format!("{before}{parent}{}", complete_from(name, entries)?))
     }
 
@@ -223,13 +234,21 @@ impl Shell {
             ("Storage", "in-memory files, lost on restart", Running),
             ("Permissions", "fixed policy and audit log", Running),
             ("System information", "CPU, memory and boot data", Running),
-            ("AI assistant", "offline stand-in, no AI model", assistant),
+            (
+                "Assistant interface",
+                "offline keywords, no AI model",
+                assistant,
+            ),
             ("Process manager", "needs user mode", Planned),
             ("Application registry", "needs processes", Planned),
             ("Network", "needs drivers and TCP/IP", Planned),
         ]
         .into_iter()
-        .map(|(name, detail, state)| Service { name, detail, state })
+        .map(|(name, detail, state)| Service {
+            name,
+            detail,
+            state,
+        })
         .collect()
     }
 
@@ -280,7 +299,12 @@ impl Shell {
         }
     }
 
-    fn about(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+    fn about(
+        &mut self,
+        args: &[String],
+        system: &dyn System,
+        out: &mut dyn Output,
+    ) -> CommandResult {
         no_arguments(args)?;
         out.line(Style::Strong, &format!("CLOS {}", system.info().version));
         for line in [
@@ -297,17 +321,31 @@ impl Shell {
         Ok(Effect::None)
     }
 
-    fn version(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+    fn version(
+        &mut self,
+        args: &[String],
+        system: &dyn System,
+        out: &mut dyn Output,
+    ) -> CommandResult {
         no_arguments(args)?;
         out.line(Style::Text, &format!("CLOS {}", system.info().version));
         Ok(Effect::None)
     }
 
-    fn info(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+    fn info(
+        &mut self,
+        args: &[String],
+        system: &dyn System,
+        out: &mut dyn Output,
+    ) -> CommandResult {
         no_arguments(args)?;
         let info = system.info();
         let usage = self.storage.usage();
-        let kept = if self.storage.is_persistent() { "permanent" } else { "lost on restart" };
+        let kept = if self.storage.is_persistent() {
+            "permanent"
+        } else {
+            "lost on restart"
+        };
         let storage = format!(
             "{}, {} of {}, {kept}",
             self.storage.name(),
@@ -317,7 +355,12 @@ impl Shell {
         for (label, value) in [
             ("Kernel", format!("CLOS {}, x86_64", info.version)),
             ("CPU", info.cpu.clone()),
-            ("Machine", info.hypervisor.unwrap_or("no hypervisor detected").to_string()),
+            (
+                "Machine",
+                info.hypervisor
+                    .unwrap_or("no hypervisor detected")
+                    .to_string(),
+            ),
             ("Firmware", info.firmware.to_string()),
             ("Bootloader", info.bootloader.clone()),
             ("Display", info.display.clone()),
@@ -330,7 +373,12 @@ impl Shell {
         Ok(Effect::None)
     }
 
-    fn memory(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+    fn memory(
+        &mut self,
+        args: &[String],
+        system: &dyn System,
+        out: &mut dyn Output,
+    ) -> CommandResult {
         no_arguments(args)?;
         let memory = system.memory();
         for (label, meter) in [("Physical", memory.physical), ("Kernel heap", memory.heap)] {
@@ -343,20 +391,30 @@ impl Shell {
             field(out, label, &value);
         }
         out.line(Style::Text, "");
-        out.line(Style::Dim, "Memory map at boot");
+        out.line(Style::Dim, "Address ranges at boot");
         for (kind, bytes) in &memory.regions {
             field(out, kind, &size(*bytes));
         }
         Ok(Effect::None)
     }
 
-    fn uptime(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+    fn uptime(
+        &mut self,
+        args: &[String],
+        system: &dyn System,
+        out: &mut dyn Output,
+    ) -> CommandResult {
         no_arguments(args)?;
         out.line(Style::Text, &duration(system.uptime_ms()));
         Ok(Effect::None)
     }
 
-    fn date(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+    fn date(
+        &mut self,
+        args: &[String],
+        system: &dyn System,
+        out: &mut dyn Output,
+    ) -> CommandResult {
         no_arguments(args)?;
         let now = system
             .unix_time()
@@ -366,7 +424,12 @@ impl Shell {
         Ok(Effect::None)
     }
 
-    fn list_services(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+    fn list_services(
+        &mut self,
+        args: &[String],
+        _: &dyn System,
+        out: &mut dyn Output,
+    ) -> CommandResult {
         no_arguments(args)?;
         for service in self.services() {
             let style = match service.state {
@@ -381,7 +444,12 @@ impl Shell {
         Ok(Effect::None)
     }
 
-    fn show_audit(&mut self, args: &[String], _: &dyn System, out: &mut dyn Output) -> CommandResult {
+    fn show_audit(
+        &mut self,
+        args: &[String],
+        _: &dyn System,
+        out: &mut dyn Output,
+    ) -> CommandResult {
         const SHOWN: usize = 15;
         no_arguments(args)?;
         let total = self.audit.total();
@@ -401,7 +469,10 @@ impl Shell {
                 Subject::Assistant => "assistant",
             };
             let seconds = event.uptime_ms / 1000;
-            out.write(Style::Dim, &format!("  #{:<4}{seconds:>5} s  ", event.sequence));
+            out.write(
+                Style::Dim,
+                &format!("  #{:<4}{seconds:>5} s  ", event.sequence),
+            );
             out.write(style, &format!("{:<10}", event.outcome.name()));
             out.line(Style::Text, &format!("{subject:<10}{}", event.detail));
         }
@@ -426,12 +497,20 @@ impl Shell {
                 NodeKind::Directory => {
                     let count = entry.metadata.size;
                     let unit = if count == 1 { "entry" } else { "entries" };
-                    (Style::Accent, format!("{}/", entry.name), format!("{count} {unit}"))
+                    (
+                        Style::Accent,
+                        format!("{}/", entry.name),
+                        format!("{count} {unit}"),
+                    )
                 }
                 NodeKind::File => (Style::Text, entry.name, size(entry.metadata.size as u64)),
             };
             out.write(style, &format!("  {name:<24}"));
-            let note = if entry.metadata.read_only { "  read-only" } else { "" };
+            let note = if entry.metadata.read_only {
+                "  read-only"
+            } else {
+                ""
+            };
             out.line(Style::Dim, &format!("{amount}{note}"));
         }
         Ok(Effect::None)
@@ -444,7 +523,10 @@ impl Shell {
             _ => return Err(Failure::Usage),
         };
         let path = self.resolve(input)?;
-        let metadata = self.storage.metadata(&path).map_err(|error| on(&path, error))?;
+        let metadata = self
+            .storage
+            .metadata(&path)
+            .map_err(|error| on(&path, error))?;
         if metadata.kind != NodeKind::Directory {
             return Err(on(&path, FsError::NotADirectory));
         }
@@ -482,7 +564,12 @@ impl Shell {
         Ok(Effect::None)
     }
 
-    fn append(&mut self, args: &[String], system: &dyn System, _: &mut dyn Output) -> CommandResult {
+    fn append(
+        &mut self,
+        args: &[String],
+        system: &dyn System,
+        _: &mut dyn Output,
+    ) -> CommandResult {
         let (path, text) = self.file_and_text(args)?;
         self.storage
             .append(&path, text.as_bytes())
@@ -520,7 +607,9 @@ impl Shell {
             let message = format!("{path}: you are inside this directory");
             return Err(Failure::Message(message));
         }
-        self.storage.remove(&path).map_err(|error| on(&path, error))?;
+        self.storage
+            .remove(&path)
+            .map_err(|error| on(&path, error))?;
         self.record(system, Outcome::Allowed, &format!("rm {path}"));
         Ok(Effect::None)
     }
@@ -565,8 +654,8 @@ impl Shell {
             _ => return Err(Failure::Usage),
         }
         let state = match self.assistant.state() {
-            State::Off => "off. Turn it on with ai on",
-            State::On => "on. Try ask how much memory is left",
+            State::Off => "off. Turn it on with: ai on",
+            State::On => "on. Try: ask how much memory is left",
             State::Locked => "locked until the next restart",
         };
         field(out, "Assistant", state);
@@ -596,7 +685,7 @@ impl Shell {
             .process(&request, &Cancel::new(), &mut self.audit, now);
         let operation = result.map_err(|refusal| {
             Failure::Message(match refusal {
-                Refusal::Off => "The assistant is off. Turn it on with ai on.".to_string(),
+                Refusal::Off => "The assistant is off. Turn it on with: ai on".to_string(),
                 Refusal::Locked => "The assistant is locked until the next restart.".to_string(),
                 Refusal::Denied(tool) => format!(
                     "Denied: the assistant may not use {}. This was logged.",
@@ -676,7 +765,11 @@ fn on(path: &Path, error: FsError) -> Failure {
 }
 
 fn no_arguments(args: &[String]) -> Result<(), Failure> {
-    if args.is_empty() { Ok(()) } else { Err(Failure::Usage) }
+    if args.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure::Usage)
+    }
 }
 
 fn field(out: &mut dyn Output, label: &str, value: &str) {
@@ -691,8 +784,9 @@ fn find_command(name: &str) -> Option<&'static Command> {
 /// Extends `word` as far as all candidates that start with it agree. A single
 /// candidate is completed with its suffix.
 fn complete_from(word: &str, candidates: impl Iterator<Item = (String, char)>) -> Option<String> {
-    let matches: Vec<(String, char)> =
-        candidates.filter(|(name, _)| name.starts_with(word)).collect();
+    let matches: Vec<(String, char)> = candidates
+        .filter(|(name, _)| name.starts_with(word))
+        .collect();
     let (first, suffix) = matches.first()?;
     if matches.len() == 1 {
         return Some(format!("{first}{suffix}"));
@@ -700,7 +794,9 @@ fn complete_from(word: &str, candidates: impl Iterator<Item = (String, char)>) -
     let common: String = first
         .char_indices()
         .take_while(|&(index, character)| {
-            matches.iter().all(|(name, _)| name[index..].starts_with(character))
+            matches
+                .iter()
+                .all(|(name, _)| name[index..].starts_with(character))
         })
         .map(|(_, character)| character)
         .collect();
@@ -752,7 +848,10 @@ The /system directory is read-only.
         files.write(&path("/README")?, README.as_bytes())?;
         files.create_directory(&path("/home")?)?;
         files.create_directory(&path("/system")?)?;
-        files.write(&path("/system/version")?, format!("CLOS {version}\n").as_bytes())?;
+        files.write(
+            &path("/system/version")?,
+            format!("CLOS {version}\n").as_bytes(),
+        )?;
         files.seal(&path("/system")?)
     })();
     debug_assert!(result.is_ok(), "initial files: {result:?}");
@@ -777,8 +876,14 @@ mod tests {
 
         fn memory(&self) -> MemoryInfo {
             MemoryInfo {
-                physical: Meter { used: 1 << 20, total: 1 << 29 },
-                heap: Meter { used: 4096, total: 1 << 25 },
+                physical: Meter {
+                    used: 1 << 20,
+                    total: 1 << 29,
+                },
+                heap: Meter {
+                    used: 4096,
+                    total: 1 << 25,
+                },
                 regions: vec![("usable", 1 << 29)],
             }
         }
@@ -821,7 +926,10 @@ mod tests {
     fn words_and_quotes() {
         let split = |line| split_words(line).unwrap();
         assert_eq!(split("  a  b\tc "), ["a", "b", "c"]);
-        assert_eq!(split(r#"write f "two  words" it's fine'"#), ["write", "f", "two  words", "its fine"]);
+        assert_eq!(
+            split(r#"write f "two  words" it's fine'"#),
+            ["write", "f", "two  words", "its fine"]
+        );
         assert_eq!(split(r#"echo """#), ["echo", ""]);
         assert!(split("").is_empty());
         assert_eq!(split_words("echo 'open"), Err(UnclosedQuote));
@@ -831,10 +939,21 @@ mod tests {
     fn every_command_is_unique_documented_and_permitted() {
         for (index, command) in COMMANDS.iter().enumerate() {
             assert!(command.usage.starts_with(command.name));
-            assert!(command.usage.len() <= 22, "{} breaks the help table", command.name);
+            assert!(
+                command.usage.len() <= 22,
+                "{} breaks the help table",
+                command.name
+            );
             assert!(!command.summary.is_empty());
-            assert!(COMMANDS[index + 1..].iter().all(|other| other.name != command.name));
-            assert_ne!(decide(Subject::Operator, command.capability), Decision::Deny);
+            assert!(
+                COMMANDS[index + 1..]
+                    .iter()
+                    .all(|other| other.name != command.name)
+            );
+            assert_ne!(
+                decide(Subject::Operator, command.capability),
+                Decision::Deny
+            );
         }
         let help = output(&mut shell(), "help");
         assert!(COMMANDS.iter().all(|command| help.contains(command.usage)));
@@ -844,7 +963,17 @@ mod tests {
     #[test]
     fn no_command_panics_on_odd_arguments() {
         for command in COMMANDS {
-            for arguments in ["", "x", "x y", "x y z", "/", "..", "\"\"", "'a b'", "/system ñ"] {
+            for arguments in [
+                "",
+                "x",
+                "x y",
+                "x y z",
+                "/",
+                "..",
+                "\"\"",
+                "'a b'",
+                "/system ñ",
+            ] {
                 let mut shell = shell();
                 run(&mut shell, &format!("{} {arguments}", command.name));
                 run(&mut shell, "no");
@@ -869,7 +998,10 @@ mod tests {
         assert!(output(&mut shell, "memory").contains("511 MiB free"));
         assert!(output(&mut shell, "date").contains("no clock"));
         let mut out = Printed::default();
-        let system = FakeSystem { clock: Some(0), ..FakeSystem::default() };
+        let system = FakeSystem {
+            clock: Some(0),
+            ..FakeSystem::default()
+        };
         shell.execute("date", &system, &mut out);
         assert_eq!(out.0, "1970-01-01 00:00:00 UTC\n");
     }
@@ -902,7 +1034,10 @@ mod tests {
         assert_eq!(run(&mut shell, " YES ").0, Effect::ShutDown);
         output(&mut shell, "reboot");
         assert_eq!(run(&mut shell, "yes").0, Effect::Restart);
-        assert_eq!(output(&mut shell, "yes"), "Unknown command: yes. Type help to see the list.\n");
+        assert_eq!(
+            output(&mut shell, "yes"),
+            "Unknown command: yes. Type help to see the list.\n"
+        );
     }
 
     #[test]

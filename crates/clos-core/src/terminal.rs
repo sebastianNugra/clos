@@ -206,7 +206,10 @@ impl Output for Terminal {
                 '\t' => {
                     let spaces = TAB_WIDTH - self.open.len() % TAB_WIDTH;
                     for _ in 0..spaces {
-                        self.put(Cell { character: ' ', style });
+                        self.put(Cell {
+                            character: ' ',
+                            style,
+                        });
                     }
                 }
                 character if character.is_control() => {}

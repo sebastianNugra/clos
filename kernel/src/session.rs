@@ -37,6 +37,7 @@ pub struct Session {
     mirror: bool,
     last_key_ms: u64,
     next_refresh_ms: u64,
+    cursor_shown: bool,
 }
 
 /// Writes to the terminal and, if asked to, to the serial log.
@@ -73,6 +74,7 @@ impl Session {
             mirror,
             last_key_ms: timer::uptime_ms(),
             next_refresh_ms: 0,
+            cursor_shown: true,
         };
         let (shell, mut out) = session.shell_and_output();
         shell.greet(&mut out);
@@ -94,7 +96,10 @@ impl Session {
     }
 
     fn shell_and_output(&mut self) -> (&mut Shell, Printer<'_>) {
-        let printer = Printer { terminal: &mut self.terminal, mirror: self.mirror };
+        let printer = Printer {
+            terminal: &mut self.terminal,
+            mirror: self.mirror,
+        };
         (&mut self.shell, printer)
     }
 
@@ -133,7 +138,10 @@ impl Session {
         if self.mirror {
             serial::write(format_args!("{line}\n"));
         }
-        let mut out = Printer { terminal: &mut self.terminal, mirror: self.mirror };
+        let mut out = Printer {
+            terminal: &mut self.terminal,
+            mirror: self.mirror,
+        };
         let effect = self.shell.execute(line, &self.machine, &mut out);
         match effect {
             Effect::None => {}
@@ -186,7 +194,12 @@ impl Session {
         let theme = self.desktop.theme().theme();
         let mut canvas = self.screen.canvas();
         Splash::prepare(&mut canvas, theme);
-        let splash = Splash { elapsed_ms: u64::MAX, done: 0, steps: 1, message };
+        let splash = Splash {
+            elapsed_ms: u64::MAX,
+            done: 0,
+            steps: 1,
+            message,
+        };
         splash.draw(&mut canvas, theme);
         self.screen.fade_from(&old, FADE_MS);
     }
@@ -197,7 +210,9 @@ impl Session {
         if now >= self.next_refresh_ms {
             self.next_refresh_ms = now + REFRESH_MS;
             let view = self.view();
-            let Self { screen, desktop, .. } = self;
+            let Self {
+                screen, desktop, ..
+            } = self;
             let mut damage = [None; 3];
             let mut count = 0;
             desktop.update_system(&mut screen.canvas(), &view, |rect| {
@@ -208,16 +223,19 @@ impl Session {
                 screen.present(rect);
             }
         }
-        self.draw_terminal();
+        if self.cursor_is_on() != self.cursor_shown {
+            self.draw_terminal();
+        }
     }
 
     fn cursor_is_on(&self) -> bool {
         // Solid right after a key press, blinking while idle.
-        (timer::uptime_ms() - self.last_key_ms) / BLINK_MS % 2 == 0
+        ((timer::uptime_ms() - self.last_key_ms) / BLINK_MS).is_multiple_of(2)
     }
 
     fn draw_terminal(&mut self) {
         let cursor_on = self.cursor_is_on();
+        self.cursor_shown = cursor_on;
         let damage =
             self.desktop
                 .update_terminal(&mut self.screen.canvas(), &self.terminal, cursor_on);
@@ -242,7 +260,10 @@ impl Session {
             facts: [
                 ("Kernel", format!("CLOS {}", info.version)),
                 ("CPU", info.cpu.clone()),
-                ("Machine", String::from(info.hypervisor.unwrap_or("no hypervisor"))),
+                (
+                    "Machine",
+                    String::from(info.hypervisor.unwrap_or("no hypervisor")),
+                ),
                 ("Firmware", String::from(info.firmware)),
                 ("Bootloader", info.bootloader.clone()),
                 ("Display", info.display.clone()),

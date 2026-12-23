@@ -58,7 +58,9 @@ extern "C" fn kernel_main() -> ! {
     let mut progress = Progress::new(&info);
     // First, because everything that waits depends on the timer.
     progress.step("Testing interrupts", || required(checks::interrupts()));
-    progress.step("Checking memory protection", || required(checks::memory_protection()));
+    progress.step("Checking memory protection", || {
+        required(checks::memory_protection())
+    });
     progress.step("Testing memory", || required(checks::memory_allocation()));
     progress.step("Reading firmware tables", || match power::init(info.rsdp) {
         Ok(features) if features.soft_off.is_some() => Ok(()),
@@ -81,7 +83,10 @@ extern "C" fn kernel_main() -> ! {
     });
 
     let (Some(screen), Some(shell)) = (progress.finish(), shell) else {
-        log!("boot", "ready, but there is no usable display to show a session on");
+        log!(
+            "boot",
+            "ready, but there is no usable display to show a session on"
+        );
         arch::halt_forever()
     };
     let machine = Machine::new(&info, keyboard_works);
@@ -152,7 +157,11 @@ impl Progress {
                 None
             }
         };
-        Self { screen, started_ms: timer::uptime_ms(), done: 0 }
+        Self {
+            screen,
+            started_ms: timer::uptime_ms(),
+            done: 0,
+        }
     }
 
     fn step(&mut self, name: &str, work: impl FnOnce() -> Check) {

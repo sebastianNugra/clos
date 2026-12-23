@@ -5,7 +5,7 @@ use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::traps::{self, TrapFrame};
-use crate::arch;
+use crate::arch::{self, entry};
 use crate::{display, serial};
 
 /// Set once a panic starts, so a second fault cannot recurse forever.
@@ -32,9 +32,17 @@ pub fn fatal_exception(frame: &TrapFrame, fault_address: Option<u64>) -> ! {
         frame.error_code, frame.rip, frame.rsp, frame.rflags
     );
     match fault_address {
+        Some(address) if entry::is_stack_overflow(address) => die(
+            "Kernel stack overflow",
+            format_args!("access to the guard page at {address:#018x}"),
+            details,
+        ),
         Some(address) => die(
             "CPU exception",
-            format_args!("{name} (vector {}) at address {address:#018x}", frame.vector),
+            format_args!(
+                "{name} (vector {}) at address {address:#018x}",
+                frame.vector
+            ),
             details,
         ),
         None => die(

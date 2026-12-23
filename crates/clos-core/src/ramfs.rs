@@ -23,7 +23,10 @@ struct Node {
 
 impl Node {
     fn new(content: Content) -> Self {
-        Self { content, read_only: false }
+        Self {
+            content,
+            read_only: false,
+        }
     }
 
     fn metadata(&self) -> Metadata {
@@ -31,7 +34,11 @@ impl Node {
             Content::File(data) => (NodeKind::File, data.len()),
             Content::Directory(entries) => (NodeKind::Directory, entries.len()),
         };
-        Metadata { kind, size, read_only: self.read_only }
+        Metadata {
+            kind,
+            size,
+            read_only: self.read_only,
+        }
     }
 
     fn entries(&self) -> Result<&BTreeMap<String, Node>, FsError> {
@@ -79,12 +86,12 @@ impl RamFs {
     }
 
     fn find_mut(&mut self, components: &[String]) -> Result<&mut Node, FsError> {
-        components.iter().try_fold(&mut self.root, |node, name| {
-            match &mut node.content {
+        components
+            .iter()
+            .try_fold(&mut self.root, |node, name| match &mut node.content {
                 Content::Directory(entries) => entries.get_mut(name).ok_or(FsError::NotFound),
                 Content::File(_) => Err(FsError::NotADirectory),
-            }
-        })
+            })
     }
 
     /// Entries of the directory at `components`, if they may be changed.
@@ -145,7 +152,10 @@ impl FileSystem for RamFs {
     }
 
     fn usage(&self) -> Usage {
-        Usage { used: self.used, capacity: self.capacity }
+        Usage {
+            used: self.used,
+            capacity: self.capacity,
+        }
     }
 
     fn metadata(&self, path: &Path) -> Result<Metadata, FsError> {
@@ -189,7 +199,10 @@ impl FileSystem for RamFs {
         if !fits {
             return Err(FsError::NoSpace);
         }
-        entries.insert(name.to_string(), Node::new(Content::Directory(BTreeMap::new())));
+        entries.insert(
+            name.to_string(),
+            Node::new(Content::Directory(BTreeMap::new())),
+        );
         self.used = used;
         Ok(())
     }
@@ -232,8 +245,12 @@ mod tests {
         fs.write(&path("/docs/a"), b"first").unwrap();
         fs.append(&path("/docs/a"), b" file").unwrap();
         assert_eq!(fs.read(&path("/docs/a")).unwrap(), b"first file");
-        let names: Vec<String> =
-            fs.list(&path("/docs")).unwrap().into_iter().map(|entry| entry.name).collect();
+        let names: Vec<String> = fs
+            .list(&path("/docs"))
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
         assert_eq!(names, ["a", "b"]);
         fs.write(&path("/docs/a"), b"x").unwrap();
         assert_eq!(fs.metadata(&path("/docs/a")).unwrap().size, 1);
@@ -252,7 +269,10 @@ mod tests {
         assert_eq!(fs.write(&path("/f/x"), b""), Err(FsError::NotADirectory));
         assert_eq!(fs.write(&path("/no/x"), b""), Err(FsError::NotFound));
         assert_eq!(fs.create_directory(&path("/")), Err(FsError::AlreadyExists));
-        assert_eq!(fs.create_directory(&path("/f")), Err(FsError::AlreadyExists));
+        assert_eq!(
+            fs.create_directory(&path("/f")),
+            Err(FsError::AlreadyExists)
+        );
         assert_eq!(fs.remove(&path("/missing")), Err(FsError::NotFound));
         assert_eq!(fs.remove(&path("/")), Err(FsError::ReadOnly));
     }

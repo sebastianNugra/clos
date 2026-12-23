@@ -68,8 +68,7 @@ pub unsafe fn harden() -> Result<(), PagingError> {
     }
 
     // SAFETY: all page tables are reachable through the direct map.
-    let mut mapper =
-        unsafe { OffsetPageTable::new(table, VirtAddr::new(physical_to_virtual(0))) };
+    let mut mapper = unsafe { OffsetPageTable::new(table, VirtAddr::new(physical_to_virtual(0))) };
     let guard = Page::<Size4KiB>::containing_address(VirtAddr::new(entry::guard_page()));
     match mapper.unmap(guard) {
         Ok((_, flush)) => flush.flush(),
@@ -121,8 +120,12 @@ pub fn check() -> Result<(), &'static str> {
     let data = |a: Access| !a.executable && a.writable;
     check_range(&raw const __text_start, &raw const __text_end, code)
         .map_err(|()| "kernel code is writable")?;
-    check_range(&raw const __rodata_start, &raw const __rodata_end, constants)
-        .map_err(|()| "kernel constants are writable or executable")?;
+    check_range(
+        &raw const __rodata_start,
+        &raw const __rodata_end,
+        constants,
+    )
+    .map_err(|()| "kernel constants are writable or executable")?;
     if access(entry::guard_page()).is_some() {
         return Err("stack guard page is mapped");
     }

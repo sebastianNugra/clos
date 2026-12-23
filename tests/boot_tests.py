@@ -169,6 +169,8 @@ def boot_test(name, cmdline="", resolution="1280x800", uefi=True, **options):
 
 @boot_test("commands-uefi", cmdline="clos.mirror")
 def commands(vm):
+    vm.expect("[ ok ] Testing memory", BOOT_TIMEOUT)
+    vm.screenshot("boot")
     vm.wait_for_desktop()
     for step in (
         "Checking memory protection",
@@ -318,12 +320,13 @@ def too_little_memory(vm):
     vm.expect("*** Kernel panic: not enough memory for the kernel heap", BOOT_TIMEOUT)
 
 
-def fault_test(fault, message):
+def fault_test(fault, *messages):
     @boot_test(f"fault-{fault}", cmdline=f"clos.test={fault}")
     def test(vm):
         vm.expect(f"provoking: {fault}", BOOT_TIMEOUT)
         vm.expect("*** ")
-        vm.expect(message)
+        for message in messages:
+            vm.expect(message)
         vm.expect("CLOS has been halted")
         time.sleep(0.5)
         if "NOT CAUGHT" in vm.log():
@@ -333,9 +336,11 @@ def fault_test(fault, message):
 
 fault_test("panic", "requested by the test suite")
 fault_test("page-fault", "page fault (vector 14) at address 0x0000000000000010")
-fault_test("write-code", "page fault (vector 14)")
-fault_test("execute-data", "page fault (vector 14)")
-fault_test("stack-overflow", "page fault (vector 14)")
+# The error codes prove the reason: bit 0 is a protection violation, bit 1 a
+# write and bit 4 an instruction fetch.
+fault_test("write-code", "page fault (vector 14)", "error=0x3 ")
+fault_test("execute-data", "page fault (vector 14)", "error=0x11 ")
+fault_test("stack-overflow", "Kernel stack overflow")
 fault_test("invalid-opcode", "invalid opcode (vector 6)")
 
 

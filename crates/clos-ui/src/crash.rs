@@ -61,7 +61,14 @@ mod tests {
         for (width, height) in [(320, 200), (90, 60), (1280, 800)] {
             let mut pixels = vec![0; width * height];
             let mut canvas = Canvas::new(&mut pixels, width, height, width);
-            for message in ["", " ", "short", &"word ".repeat(500), &"x".repeat(2000), "ñ漢字"] {
+            for message in [
+                "",
+                " ",
+                "short",
+                &"word ".repeat(500),
+                &"x".repeat(2000),
+                "ñ漢字",
+            ] {
                 draw(&mut canvas, "Kernel panic", message, message);
             }
         }

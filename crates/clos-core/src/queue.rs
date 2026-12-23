@@ -89,7 +89,10 @@ mod tests {
         assert!((1..=3).all(|byte| queue.push(byte)));
         assert!(!queue.push(4));
         assert_eq!(queue.dropped(), 1);
-        assert_eq!([queue.pop(), queue.pop(), queue.pop()], [Some(1), Some(2), Some(3)]);
+        assert_eq!(
+            [queue.pop(), queue.pop(), queue.pop()],
+            [Some(1), Some(2), Some(3)]
+        );
         assert!(queue.is_empty());
     }
 

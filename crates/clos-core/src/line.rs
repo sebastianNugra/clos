@@ -180,7 +180,14 @@ mod tests {
     #[test]
     fn keys_at_the_edges_are_harmless() {
         let mut editor = LineEditor::new();
-        for key in [Key::Backspace, Key::Delete, Key::Left, Key::Right, Key::Up, Key::Down] {
+        for key in [
+            Key::Backspace,
+            Key::Delete,
+            Key::Left,
+            Key::Right,
+            Key::Up,
+            Key::Down,
+        ] {
             editor.handle(key);
         }
         assert_eq!((editor.text().as_str(), editor.cursor()), ("", 0));
@@ -216,7 +223,10 @@ mod tests {
             editor.handle(key);
             seen.push(editor.text());
         }
-        assert_eq!(seen, ["second", "first", "first", "second", "draft", "draft"]);
+        assert_eq!(
+            seen,
+            ["second", "first", "first", "second", "draft", "draft"]
+        );
     }
 
     #[test]

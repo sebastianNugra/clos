@@ -105,7 +105,9 @@ fn read_table(memory: &impl TableMemory, address: u64) -> Option<&[u8]> {
     if !(HEADER_LENGTH..=MAX_TABLE_LENGTH).contains(&length) {
         return None;
     }
-    memory.read(address, length).filter(|table| checksum_ok(table))
+    memory
+        .read(address, length)
+        .filter(|table| checksum_ok(table))
 }
 
 fn soft_off(memory: &impl TableMemory, fadt: &[u8]) -> Option<SoftOff> {
@@ -247,7 +249,11 @@ mod tests {
         fix_checksum(&mut rsdp[..20], 8);
         fix_checksum(&mut rsdp, 32);
         put(&mut memory, RSDP, &rsdp);
-        put(&mut memory, XSDT, &table(b"XSDT", &(FADT as u64).to_le_bytes()));
+        put(
+            &mut memory,
+            XSDT,
+            &table(b"XSDT", &(FADT as u64).to_le_bytes()),
+        );
 
         let mut fadt = vec![0; 244 - HEADER_LENGTH];
         let mut set = |offset: usize, bytes: &[u8]| put(&mut fadt, offset - HEADER_LENGTH, bytes);
@@ -278,10 +284,16 @@ mod tests {
                 control_b: None,
                 sleep_type_a: 0,
                 sleep_type_b: 0,
-                enable: Some(PortWrite { port: 0xb2, value: 2 }),
+                enable: Some(PortWrite {
+                    port: 0xb2,
+                    value: 2
+                }),
             })
         );
-        let reset = PortWrite { port: 0xcf9, value: 0x0f };
+        let reset = PortWrite {
+            port: 0xcf9,
+            value: 0x0f,
+        };
         assert_eq!(features.reset, Some(reset));
     }
 

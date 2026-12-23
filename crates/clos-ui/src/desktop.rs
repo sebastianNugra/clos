@@ -134,7 +134,13 @@ impl Desktop {
     pub fn draw(&mut self, canvas: &mut Canvas, terminal: &Terminal, view: &SystemView) {
         let theme = self.theme.theme();
         canvas.copy_from(&self.wallpaper, canvas.bounds());
-        panel(canvas, theme, self.layout.window, Icon::Terminal, "Terminal");
+        panel(
+            canvas,
+            theme,
+            self.layout.window,
+            Icon::Terminal,
+            "Terminal",
+        );
         if let Some(rect) = self.layout.system {
             panel(canvas, theme, rect, Icon::Chip, "System");
         }
@@ -209,12 +215,28 @@ impl Desktop {
         let bar = self.layout.bar;
         canvas.copy_from(&self.wallpaper, bar);
         canvas.fill_alpha(bar, theme.panel, 225);
-        canvas.fill(Rect::new(bar.x, bar.bottom() - 1, bar.width, 1), theme.border);
+        canvas.fill(
+            Rect::new(bar.x, bar.bottom() - 1, bar.width, 1),
+            theme.border,
+        );
 
         let text_y = bar.y + 8;
-        art::logo(canvas, (GAP + 9, bar.y + 17), 9, theme.strong, theme.accent, 255);
+        art::logo(
+            canvas,
+            (GAP + 9, bar.y + 17),
+            9,
+            theme.strong,
+            theme.accent,
+            255,
+        );
         let end = font::UI_STRONG.draw(canvas, GAP + 27, text_y, "CLOS", theme.strong);
-        font::UI.draw(canvas, end + 8, text_y, env!("CARGO_PKG_VERSION"), theme.dim);
+        font::UI.draw(
+            canvas,
+            end + 8,
+            text_y,
+            env!("CARGO_PKG_VERSION"),
+            theme.dim,
+        );
 
         let clock_x = (bar.width - font::UI_STRONG.measure(&view.clock)) / 2;
         font::UI_STRONG.draw(canvas, clock_x, text_y, &view.clock, theme.text);
@@ -244,9 +266,17 @@ fn panel(canvas: &mut Canvas, theme: &Theme, rect: Rect, icon: Icon, title: &str
     let inner = Rect::new(rect.x + 1, rect.y + 1, rect.width - 2, HEADER_HEIGHT - 1);
     // Round at the top, square at the bottom.
     canvas.fill_rounded(inner, RADIUS - 1, theme.panel_header, 255);
-    let lower = Rect::new(inner.x, inner.y + RADIUS, inner.width, inner.height - RADIUS);
+    let lower = Rect::new(
+        inner.x,
+        inner.y + RADIUS,
+        inner.width,
+        inner.height - RADIUS,
+    );
     canvas.fill(lower, theme.panel_header);
-    canvas.fill(Rect::new(inner.x, inner.bottom(), inner.width, 1), theme.border);
+    canvas.fill(
+        Rect::new(inner.x, inner.bottom(), inner.width, 1),
+        theme.border,
+    );
     icon.draw(canvas, inner.x + 14, inner.y + 10, 16, theme.accent);
     font::UI_STRONG.draw(canvas, inner.x + 40, inner.y + 9, title, theme.strong);
     canvas.stroke_rounded(rect, RADIUS, theme.border, 255);
@@ -283,8 +313,17 @@ fn draw_system(canvas: &mut Canvas, theme: &Theme, rect: Rect, view: &SystemView
         canvas.fill_rounded(track, 3, theme.border, 255);
         let filled = (track.width as u64 * meter.used).checked_div(meter.total);
         let filled = (filled.unwrap_or(0) as i32).clamp(6, track.width);
-        let color = if meter.is_nearly_full() { theme.warning } else { theme.accent };
-        canvas.fill_rounded(Rect::new(track.x, track.y, filled, track.height), 3, color, 255);
+        let color = if meter.is_nearly_full() {
+            theme.warning
+        } else {
+            theme.accent
+        };
+        canvas.fill_rounded(
+            Rect::new(track.x, track.y, filled, track.height),
+            3,
+            color,
+            255,
+        );
         y += 42;
     }
     area
@@ -318,19 +357,39 @@ mod tests {
         SystemView {
             clock: "12:00".into(),
             uptime: "1 min".into(),
-            facts: vec![("CPU", "A processor with an extremely long marketing name".into())],
-            memory: Meter { used: 10, total: 100 },
+            facts: vec![(
+                "CPU",
+                "A processor with an extremely long marketing name".into(),
+            )],
+            memory: Meter {
+                used: 10,
+                total: 100,
+            },
             heap: Meter { used: 0, total: 0 },
             services: vec![
-                Service { name: "Events", detail: "", state: ServiceState::Running },
-                Service { name: "Network", detail: "", state: ServiceState::Planned },
+                Service {
+                    name: "Events",
+                    detail: "",
+                    state: ServiceState::Running,
+                },
+                Service {
+                    name: "Network",
+                    detail: "",
+                    state: ServiceState::Planned,
+                },
             ],
         }
     }
 
     #[test]
     fn panels_fit_and_do_not_overlap() {
-        for (width, height) in [(640, 480), (800, 600), (1024, 768), (1280, 800), (3840, 2160)] {
+        for (width, height) in [
+            (640, 480),
+            (800, 600),
+            (1024, 768),
+            (1280, 800),
+            (3840, 2160),
+        ] {
             let layout = Layout::new(width, height);
             let screen = Rect::new(0, 0, width, height);
             let areas: Vec<Rect> = [

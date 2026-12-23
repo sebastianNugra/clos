@@ -27,6 +27,11 @@ pub fn guard_page() -> u64 {
     BOOT_STACK.guard.get() as u64
 }
 
+/// Whether an access to `address` means that the kernel stack overflowed.
+pub fn is_stack_overflow(address: u64) -> bool {
+    (guard_page()..guard_page() + PAGE_SIZE as u64).contains(&address)
+}
+
 /// First instruction of CLOS. Leaves the bootloader's stack for our own and
 /// starts with a clean frame pointer so that backtraces end here.
 #[unsafe(naked)]

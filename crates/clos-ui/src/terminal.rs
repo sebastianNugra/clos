@@ -73,11 +73,22 @@ impl TerminalView {
     }
 }
 
-fn draw_row(canvas: &mut Canvas, theme: &Theme, strip: Rect, cells: &[Cell], cursor: Option<Cursor>) {
+fn draw_row(
+    canvas: &mut Canvas,
+    theme: &Theme,
+    strip: Rect,
+    cells: &[Cell],
+    cursor: Option<Cursor>,
+) {
     canvas.fill(strip, theme.panel);
     let position = |column: usize| strip.x + column as i32 * FONT.cell_width();
     if let Some(cursor) = cursor {
-        let block = Rect::new(position(cursor.column), strip.y + 1, FONT.cell_width(), strip.height - 2);
+        let block = Rect::new(
+            position(cursor.column),
+            strip.y + 1,
+            FONT.cell_width(),
+            strip.height - 2,
+        );
         canvas.fill(block, theme.accent);
     }
     for (column, cell) in cells.iter().enumerate() {
@@ -131,7 +142,10 @@ mod tests {
 
         terminal.set_input("", 0);
         let cursor = view.draw(&mut canvas, theme, &terminal, true);
-        assert_eq!(cursor, Rect::new(0, FONT.line_height, 200, FONT.line_height));
+        assert_eq!(
+            cursor,
+            Rect::new(0, FONT.line_height, 200, FONT.line_height)
+        );
 
         view.invalidate();
         let all = view.draw(&mut canvas, theme, &terminal, true);

@@ -162,7 +162,10 @@ pub struct Assistant {
 impl Assistant {
     /// Creates an assistant that is switched off.
     pub fn new(provider: Box<dyn Provider>) -> Self {
-        Self { provider, state: State::Off }
+        Self {
+            provider,
+            state: State::Off,
+        }
     }
 
     pub fn state(&self) -> State {
@@ -197,7 +200,10 @@ impl Assistant {
     ) -> Result<Operation, Refusal> {
         let result = self.check(request, cancel);
         let (outcome, detail) = match &result {
-            Ok(operation) => (Outcome::Allowed, format!("{}: {request}", operation.tool.name)),
+            Ok(operation) => (
+                Outcome::Allowed,
+                format!("{}: {request}", operation.tool.name),
+            ),
             Err(Refusal::Denied(tool)) => (Outcome::Denied, format!("{}: {request}", tool.name)),
             Err(refusal) => (Outcome::Rejected, format!("{refusal:?}: {request}")),
         };
@@ -254,17 +260,34 @@ impl Provider for KeywordProvider {
     fn interpret(&self, request: &str, _: &[Tool], _: &Cancel) -> Option<Proposal> {
         /// Words that select a tool. Earlier rules win.
         const RULES: &[(&str, &[&str])] = &[
-            ("power.off", &["shutdown", "shut", "poweroff", "apaga", "apagar"]),
-            ("files.delete", &["delete", "remove", "erase", "borra", "borrar", "elimina"]),
+            (
+                "power.off",
+                &["shutdown", "shut", "poweroff", "apaga", "apagar"],
+            ),
+            (
+                "files.delete",
+                &["delete", "remove", "erase", "borra", "borrar", "elimina"],
+            ),
             ("files.read", &["read", "open", "lee", "leer", "abre"]),
             ("files.list", &["files", "directory", "archivos", "carpeta"]),
             ("system.memory", &["memory", "ram", "memoria"]),
             ("system.uptime", &["uptime", "running", "encendido"]),
-            ("system.info", &["system", "computer", "machine", "cpu", "sistema", "equipo"]),
+            (
+                "system.info",
+                &["system", "computer", "machine", "cpu", "sistema", "equipo"],
+            ),
         ];
-        let words = || request.split_whitespace().map(|word| word.trim_matches(is_punctuation));
+        let words = || {
+            request
+                .split_whitespace()
+                .map(|word| word.trim_matches(is_punctuation))
+        };
         let (name, keywords) = RULES.iter().find(|(_, keywords)| {
-            words().any(|word| keywords.iter().any(|keyword| word.eq_ignore_ascii_case(keyword)))
+            words().any(|word| {
+                keywords
+                    .iter()
+                    .any(|keyword| word.eq_ignore_ascii_case(keyword))
+            })
         })?;
         // The file is the last word, unless that is the keyword itself.
         let argument = name
@@ -272,14 +295,24 @@ impl Provider for KeywordProvider {
             .then(|| words().next_back())
             .flatten()
             .filter(|_| *name != "files.list")
-            .filter(|word| !keywords.iter().any(|keyword| word.eq_ignore_ascii_case(keyword)))
+            .filter(|word| {
+                !keywords
+                    .iter()
+                    .any(|keyword| word.eq_ignore_ascii_case(keyword))
+            })
             .map(String::from);
-        Some(Proposal { tool: String::from(*name), argument })
+        Some(Proposal {
+            tool: String::from(*name),
+            argument,
+        })
     }
 }
 
 fn is_punctuation(character: char) -> bool {
-    matches!(character, '?' | '!' | ',' | ';' | ':' | '"' | '\'' | '¿' | '¡')
+    matches!(
+        character,
+        '?' | '!' | ',' | ';' | ':' | '"' | '\'' | '¿' | '¡'
+    )
 }
 
 #[cfg(test)]
@@ -295,7 +328,10 @@ mod tests {
         }
 
         fn interpret(&self, _: &str, _: &[Tool], _: &Cancel) -> Option<Proposal> {
-            Some(Proposal { tool: self.0.into(), argument: self.1.map(String::from) })
+            Some(Proposal {
+                tool: self.0.into(),
+                argument: self.1.map(String::from),
+            })
         }
     }
 
@@ -338,7 +374,10 @@ mod tests {
             assert_eq!(operation.tool.id, tool, "{request}");
             assert_eq!(operation.argument.as_deref(), argument, "{request}");
         }
-        assert_eq!(run(KeywordProvider, "sing a song"), Err(Refusal::NotUnderstood));
+        assert_eq!(
+            run(KeywordProvider, "sing a song"),
+            Err(Refusal::NotUnderstood)
+        );
         assert_eq!(run(KeywordProvider, "read"), Err(Refusal::InvalidArgument));
     }
 
@@ -349,7 +388,10 @@ mod tests {
         let mut audit = AuditLog::new();
         for request in ["shut the computer down", "delete /home/notes"] {
             let result = assistant.process(request, &Cancel::new(), &mut audit, 7);
-            assert!(matches!(result, Err(Refusal::Denied(_))), "{request}: {result:?}");
+            assert!(
+                matches!(result, Err(Refusal::Denied(_))),
+                "{request}: {result:?}"
+            );
         }
         assert!(audit.events().all(|event| event.outcome == Outcome::Denied));
         assert_eq!(audit.total(), 2);
@@ -360,7 +402,10 @@ mod tests {
         for (provider, expected) in [
             (Fixed("shell.exec", Some("rm -rf /")), Refusal::UnknownTool),
             (Fixed("", None), Refusal::UnknownTool),
-            (Fixed("system.info", Some("extra")), Refusal::InvalidArgument),
+            (
+                Fixed("system.info", Some("extra")),
+                Refusal::InvalidArgument,
+            ),
             (Fixed("files.read", None), Refusal::InvalidArgument),
             (Fixed("files.read", Some("")), Refusal::InvalidArgument),
             (Fixed("files.read", Some("a\nb")), Refusal::InvalidArgument),
@@ -368,7 +413,10 @@ mod tests {
             assert_eq!(run(provider, "hello"), Err(expected));
         }
         for tool in ["power.off", "files.delete"] {
-            assert!(matches!(run(Fixed(tool, None), "hello"), Err(Refusal::Denied(_))));
+            assert!(matches!(
+                run(Fixed(tool, None), "hello"),
+                Err(Refusal::Denied(_))
+            ));
         }
     }
 
@@ -376,7 +424,10 @@ mod tests {
     fn malformed_requests_never_reach_the_provider() {
         let long = "x".repeat(MAX_REQUEST + 1);
         for request in ["", "   ", "a\u{0}b", long.as_str()] {
-            assert_eq!(run(Fixed("system.info", None), request), Err(Refusal::InvalidRequest));
+            assert_eq!(
+                run(Fixed("system.info", None), request),
+                Err(Refusal::InvalidRequest)
+            );
         }
     }
 
@@ -389,7 +440,10 @@ mod tests {
             }
             fn interpret(&self, _: &str, _: &[Tool], cancel: &Cancel) -> Option<Proposal> {
                 cancel.cancel();
-                Some(Proposal { tool: "system.info".into(), argument: None })
+                Some(Proposal {
+                    tool: "system.info".into(),
+                    argument: None,
+                })
             }
         }
         assert_eq!(run(Slow, "hello"), Err(Refusal::Cancelled));

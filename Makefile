@@ -1,6 +1,6 @@
 # CLOS build. Run `make help` for the list of targets.
 
-CARGO ?= cargo
+CARGO ?= $(or $(shell command -v cargo),$(HOME)/.cargo/bin/cargo)
 QEMU ?= qemu-system-x86_64
 PYTHON ?= python3
 OVMF ?= /usr/share/OVMF/OVMF_CODE_4M.fd
@@ -11,6 +11,11 @@ export CARGO_TARGET_DIR
 TARGET := x86_64-unknown-none
 KERNEL := $(CARGO_TARGET_DIR)/$(TARGET)/release/clos-kernel
 ISO := build/clos.iso
+
+# Keeps local paths, and the user names in them, out of the kernel image. It
+# also makes the result independent of where the project is built.
+CARGO_HOME ?= $(HOME)/.cargo
+REMAP := --config 'target.$(TARGET).rustflags=["--remap-path-prefix=$(CARGO_HOME)=/cargo","--remap-path-prefix=$(CURDIR)=/clos"]'
 
 QEMU_FLAGS := -machine q35 -m 512M -vga std -serial stdio
 UEFI_FLAGS := -drive if=pflash,unit=0,format=raw,readonly=on,file=$(OVMF)
@@ -26,7 +31,7 @@ help:
 	@echo "make clean     remove everything that was built"
 
 kernel:
-	$(CARGO) build --locked --release --package clos-kernel --target $(TARGET)
+	$(CARGO) build --locked --release --package clos-kernel --target $(TARGET) $(REMAP)
 
 build/limine/.version: scripts/fetch-limine.sh
 	sh scripts/fetch-limine.sh
@@ -39,6 +44,15 @@ run: iso
 
 run-bios: iso
 	$(QEMU) $(QEMU_FLAGS) -cdrom $(ISO)
+
+test: kernel build/limine/.version
+	$(CARGO) test --locked --quiet
+	$(PYTHON) tests/boot_tests.py $(KERNEL) --screenshots build/screenshots
+
+check:
+	$(CARGO) fmt --all --check
+	$(CARGO) clippy --locked --all-targets -- --deny warnings
+	$(CARGO) clippy --locked --release --package clos-kernel --target $(TARGET) $(REMAP) -- --deny warnings
 
 clean:
 	$(CARGO) clean

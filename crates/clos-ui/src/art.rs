@@ -182,25 +182,30 @@ impl Icon {
         // Lines are 1.6 pixels wide: 13 units of 1/8 pixel, halved.
         const HALF_WIDTH_SQUARED_X4: i64 = 13 * 13;
         let place = |value: i32| value * size * 8 / 24;
-        canvas.fill_shape(Rect::new(x, y, size, size), color, 255, |sample_x, sample_y| {
-            let (px, py) = (sample_x - x * 8, sample_y - y * 8);
-            self.strokes().iter().any(|&(x0, y0, x1, y1)| {
-                let (ax, ay) = (place(x0), place(y0));
-                let (dx, dy) = (i64::from(place(x1) - ax), i64::from(place(y1) - ay));
-                let (qx, qy) = (i64::from(px - ax), i64::from(py - ay));
-                let length = dx * dx + dy * dy;
-                let along = qx * dx + qy * dy;
-                if along <= 0 {
-                    4 * (qx * qx + qy * qy) <= HALF_WIDTH_SQUARED_X4
-                } else if along >= length {
-                    let (ex, ey) = (qx - dx, qy - dy);
-                    4 * (ex * ex + ey * ey) <= HALF_WIDTH_SQUARED_X4
-                } else {
-                    let cross = qx * dy - qy * dx;
-                    4 * cross * cross <= HALF_WIDTH_SQUARED_X4 * length
-                }
-            })
-        });
+        canvas.fill_shape(
+            Rect::new(x, y, size, size),
+            color,
+            255,
+            |sample_x, sample_y| {
+                let (px, py) = (sample_x - x * 8, sample_y - y * 8);
+                self.strokes().iter().any(|&(x0, y0, x1, y1)| {
+                    let (ax, ay) = (place(x0), place(y0));
+                    let (dx, dy) = (i64::from(place(x1) - ax), i64::from(place(y1) - ay));
+                    let (qx, qy) = (i64::from(px - ax), i64::from(py - ay));
+                    let length = dx * dx + dy * dy;
+                    let along = qx * dx + qy * dy;
+                    if along <= 0 {
+                        4 * (qx * qx + qy * qy) <= HALF_WIDTH_SQUARED_X4
+                    } else if along >= length {
+                        let (ex, ey) = (qx - dx, qy - dy);
+                        4 * (ex * ex + ey * ey) <= HALF_WIDTH_SQUARED_X4
+                    } else {
+                        let cross = qx * dy - qy * dx;
+                        4 * cross * cross <= HALF_WIDTH_SQUARED_X4 * length
+                    }
+                })
+            },
+        );
     }
 }
 

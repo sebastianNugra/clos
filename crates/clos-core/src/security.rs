@@ -123,7 +123,10 @@ pub struct AuditLog {
 
 impl AuditLog {
     pub const fn new() -> Self {
-        Self { events: VecDeque::new(), next_sequence: 0 }
+        Self {
+            events: VecDeque::new(),
+            next_sequence: 0,
+        }
     }
 
     pub fn record(&mut self, uptime_ms: u64, subject: Subject, outcome: Outcome, detail: &str) {
@@ -138,7 +141,13 @@ impl AuditLog {
             // Details can contain user input: no control characters, no floods.
             detail: detail
                 .chars()
-                .map(|character| if character.is_control() { ' ' } else { character })
+                .map(|character| {
+                    if character.is_control() {
+                        ' '
+                    } else {
+                        character
+                    }
+                })
                 .take(MAX_DETAIL)
                 .collect(),
         });
@@ -167,7 +176,11 @@ mod tests {
                 Capability::ReadSystemInfo | Capability::ReadFiles => Decision::Allow,
                 _ => Decision::Deny,
             };
-            assert_eq!(decide(Subject::Assistant, capability), expected, "{capability:?}");
+            assert_eq!(
+                decide(Subject::Assistant, capability),
+                expected,
+                "{capability:?}"
+            );
         }
     }
 
@@ -181,7 +194,10 @@ mod tests {
 
     #[test]
     fn power_needs_confirmation() {
-        assert_eq!(decide(Subject::Operator, Capability::ControlPower), Decision::Confirm);
+        assert_eq!(
+            decide(Subject::Operator, Capability::ControlPower),
+            Decision::Confirm
+        );
     }
 
     #[test]
@@ -192,7 +208,10 @@ mod tests {
         }
         assert_eq!(log.events().len(), MAX_EVENTS);
         assert_eq!(log.total(), 200);
-        assert_eq!(log.events().next().unwrap().sequence, 200 - MAX_EVENTS as u64);
+        assert_eq!(
+            log.events().next().unwrap().sequence,
+            200 - MAX_EVENTS as u64
+        );
     }
 
     #[test]

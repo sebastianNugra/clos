@@ -98,5 +98,6 @@ pub fn allocate_contiguous(bytes: u64) -> Option<u64> {
 
 /// Returns a frame obtained from [`allocate`].
 pub fn free(address: u64) -> Result<(), FreeError> {
-    with(|bitmap| bitmap.free((address / FRAME_SIZE) as usize)).unwrap_or(Err(FreeError::NotManaged))
+    with(|bitmap| bitmap.free((address / FRAME_SIZE) as usize))
+        .unwrap_or(Err(FreeError::NotManaged))
 }

@@ -132,7 +132,10 @@ mod tests {
                     theme.error,
                 ] {
                     let ratio = contrast(color, background);
-                    assert!(ratio >= 4.5, "{kind:?} {color:06x} on {background:06x}: {ratio:.2}");
+                    assert!(
+                        ratio >= 4.5,
+                        "{kind:?} {color:06x} on {background:06x}: {ratio:.2}"
+                    );
                 }
             }
         }

@@ -108,7 +108,11 @@ impl<'a> FrameBitmap<'a> {
                 frame += BITS;
                 continue;
             }
-            run = if self.free[word] & bit != 0 { run + 1 } else { 0 };
+            run = if self.free[word] & bit != 0 {
+                run + 1
+            } else {
+                0
+            };
             frame += 1;
             if run == count {
                 let start = frame - count;

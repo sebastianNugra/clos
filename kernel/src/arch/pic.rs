@@ -20,8 +20,7 @@ const APIC_GLOBAL_ENABLE: u64 = 1 << 11;
 const APIC_X2APIC_ENABLE: u64 = 1 << 10;
 
 // SAFETY: vectors 32..48 are free and match the IDT layout in `traps`.
-static PICS: Mutex<ChainedPics> =
-    Mutex::new(unsafe { ChainedPics::new_contiguous(FIRST_VECTOR) });
+static PICS: Mutex<ChainedPics> = Mutex::new(unsafe { ChainedPics::new_contiguous(FIRST_VECTOR) });
 
 /// Remaps the PICs away from the exception vectors and unmasks only the lines
 /// CLOS has drivers for.

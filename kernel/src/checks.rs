@@ -43,8 +43,17 @@ pub fn memory_allocation() -> Check {
     let mut blocks: Vec<Vec<usize>> = (1..64).map(|size| (0..size * 7).collect()).collect();
     blocks.retain(|block| block.len() % 2 == 1);
     blocks.push(black_box((0..5000).collect()));
-    let intact = |block: &Vec<usize>| block.iter().enumerate().all(|(index, &value)| index == value);
-    if blocks.iter().all(intact) { Ok(()) } else { Err("the heap lost its content") }
+    let intact = |block: &Vec<usize>| {
+        block
+            .iter()
+            .enumerate()
+            .all(|(index, &value)| index == value)
+    };
+    if blocks.iter().all(intact) {
+        Ok(())
+    } else {
+        Err("the heap lost its content")
+    }
 }
 
 /// Exceptions reach the kernel and return, and the timer advances.

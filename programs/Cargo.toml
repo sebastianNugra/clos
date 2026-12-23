@@ -21,5 +21,23 @@ name = "probe"
 test = false
 bench = false
 
+[[bin]]
+name = "claude"
+test = false
+bench = false
+
+[[bin]]
+name = "chatgpt"
+test = false
+bench = false
+
+[[bin]]
+name = "fetch"
+test = false
+bench = false
+
 [dependencies]
 clos-abi = { path = "../crates/clos-abi" }
+clos-chat = { path = "../crates/clos-chat" }
+getrandom = "=0.4.4"
+linked_list_allocator = { version = "=0.10.6", default-features = false }

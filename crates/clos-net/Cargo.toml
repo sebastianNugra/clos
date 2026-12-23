@@ -1,0 +1,17 @@
+[package]
+name = "clos-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+smoltcp = { version = "=0.14.0", default-features = false, features = [
+    "alloc",
+    "medium-ethernet",
+    "proto-ipv4",
+    "socket-dhcpv4",
+    "socket-dns",
+    "socket-tcp",
+] }

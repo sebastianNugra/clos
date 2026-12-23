@@ -5,17 +5,21 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
 
+use clos_abi::Error;
 use clos_core::appearance::Appearance;
+use clos_core::credentials::{Credentials, Secret};
 use clos_core::format::{DateTime, duration};
+use clos_core::grants::{Credential, PORT};
 use clos_core::input::Key;
 use clos_core::keyboard::Decoder;
 use clos_core::line::{LineEditor, LineEvent};
 use clos_core::program::{Ending, Launch};
 use clos_core::security::Capability;
 use clos_core::shell::{Effect, Shell};
-use clos_core::syscall::Services;
+use clos_core::syscall::{Next, Services};
 use clos_core::system::System;
 use clos_core::terminal::{Output, Style, Terminal};
+use clos_net::NetError;
 use clos_ui::desktop::{Desktop, SystemView};
 use clos_ui::splash::Splash;
 
@@ -26,7 +30,9 @@ use crate::drivers::keyboard;
 use crate::log;
 use crate::machine::Machine;
 use crate::memory::frames;
+use crate::network::{self, Link};
 use crate::process::Process;
+use crate::random;
 use crate::serial;
 
 const BLINK_MS: u64 = 530;
@@ -49,6 +55,8 @@ pub struct Session {
     typed_ahead: VecDeque<Key>,
     /// Copies the terminal to the serial log, for automated tests.
     mirror: bool,
+    network: Option<Link>,
+    credentials: Credentials,
     last_key_ms: u64,
     next_refresh_ms: u64,
     cursor_shown: bool,
@@ -69,12 +77,45 @@ impl Output for Printer<'_> {
     }
 }
 
+/// What the session needs besides the screen, the machine and the shell.
+pub struct Options {
+    /// Copies the terminal to the serial log, for automated tests.
+    pub mirror: bool,
+    pub network: Option<Link>,
+    pub credentials: Credentials,
+}
+
+/// A line that a program asked for.
+struct Question {
+    editor: LineEditor,
+    /// Whether a program is waiting for the line, and whether it is a secret.
+    asked: Option<bool>,
+}
+
+/// Longest line that can be typed for a program, in characters.
+const MAX_ANSWER: usize = clos_abi::MAX_LINE / 4;
+
 /// What a running program gets from the rest of the system.
 struct ProgramServices<'a> {
     name: &'a str,
     shell: &'a mut Shell,
     machine: &'a Machine,
+    network: Option<&'a mut Link>,
+    credentials: &'a Credentials,
+    question: &'a mut Question,
+    keys: &'a mut VecDeque<Key>,
     out: Printer<'a>,
+}
+
+impl ProgramServices<'_> {
+    fn show_answer(&mut self, hidden: bool) {
+        let editor = &self.question.editor;
+        let mut text = editor.text();
+        if hidden {
+            text = text.chars().map(|_| '•').collect();
+        }
+        self.out.terminal.set_input(&text, editor.cursor());
+    }
 }
 
 impl Services for ProgramServices<'_> {
@@ -90,6 +131,88 @@ impl Services for ProgramServices<'_> {
         self.machine.info().version
     }
 
+    fn random(&mut self, buffer: &mut [u8]) -> Result<(), Error> {
+        random::fill(buffer).map_err(|_| Error::NotAvailable)
+    }
+
+    fn unix_time(&self) -> Option<u64> {
+        self.machine.unix_time()?.try_into().ok()
+    }
+
+    fn columns(&self) -> usize {
+        self.out.terminal.columns()
+    }
+
+    fn credential(&self, which: Credential) -> Option<&[u8]> {
+        self.credentials.get(which).map(Secret::as_bytes)
+    }
+
+    fn read_line(&mut self, hidden: bool) -> Option<String> {
+        if self.question.asked != Some(hidden) {
+            self.question.asked = Some(hidden);
+            self.show_answer(hidden);
+        }
+        while let Some(key) = self.keys.pop_front() {
+            match key {
+                Key::PageUp => self.out.terminal.page_up(),
+                Key::PageDown => self.out.terminal.page_down(),
+                key => match self.question.editor.handle(key) {
+                    LineEvent::Submitted(line) => {
+                        self.out.terminal.commit_input();
+                        self.question.asked = None;
+                        if hidden {
+                            // Secrets do not belong in the history.
+                            self.question.editor = LineEditor::with_limit(MAX_ANSWER);
+                        } else if self.out.mirror {
+                            serial::write(format_args!("{line}\n"));
+                        }
+                        return Some(line);
+                    }
+                    LineEvent::Ignored => {}
+                    LineEvent::Edited | LineEvent::Cancelled => self.show_answer(hidden),
+                },
+            }
+        }
+        None
+    }
+
+    fn connect(&mut self, host: &str) -> Option<Result<(), Error>> {
+        let Some(network) = self.network.as_mut() else {
+            return Some(Err(Error::NotAvailable));
+        };
+        let result = network.connect(host, PORT, timer::uptime_ms())?;
+        match &result {
+            Ok(()) => {
+                self.shell.program_connected(self.name, host, self.machine);
+                log!("net", "{} connected to {host}", self.name);
+            }
+            Err(error) => log!("net", "{} could not reach {host}: {error}", self.name),
+        }
+        Some(result.map_err(network_error))
+    }
+
+    fn send(&mut self, data: &[u8]) -> Option<Result<usize, Error>> {
+        let Some(network) = self.network.as_mut() else {
+            return Some(Err(Error::NotAvailable));
+        };
+        network.expect_answer(timer::uptime_ms());
+        Some(network.send(data)?.map_err(network_error))
+    }
+
+    fn receive(&mut self, buffer: &mut [u8]) -> Option<Result<usize, Error>> {
+        let Some(network) = self.network.as_mut() else {
+            return Some(Err(Error::NotAvailable));
+        };
+        let result = network.receive(buffer, timer::uptime_ms())?;
+        Some(result.map_err(network_error))
+    }
+
+    fn disconnect(&mut self) {
+        if let Some(network) = self.network.as_mut() {
+            network.close();
+        }
+    }
+
     fn report_denial(&mut self, capability: Capability) {
         self.shell
             .program_denied(self.name, capability, self.machine);
@@ -97,9 +220,20 @@ impl Services for ProgramServices<'_> {
     }
 }
 
+fn network_error(error: NetError) -> Error {
+    match error {
+        NetError::NoAddress => Error::NotAvailable,
+        NetError::UnknownHost => Error::UnknownHost,
+        NetError::Forbidden => Error::Denied,
+        NetError::Refused => Error::Refused,
+        NetError::TimedOut => Error::TimedOut,
+        NetError::NotConnected => Error::NotConnected,
+    }
+}
+
 impl Session {
     /// Prepares the desktop and fades it in over what is on screen.
-    pub fn start(screen: Screen, machine: Machine, shell: Shell, mirror: bool) -> Self {
+    pub fn start(screen: Screen, machine: Machine, shell: Shell, options: Options) -> Self {
         let (width, height) = screen.size();
         let desktop = Desktop::new(width, height, shell.appearance());
         let (columns, rows) = desktop.terminal_size();
@@ -114,11 +248,14 @@ impl Session {
             decoder: Decoder::new(shell.keyboard_layout()),
             typed_ahead: VecDeque::new(),
             shell,
-            mirror,
+            mirror: options.mirror,
+            network: options.network,
+            credentials: options.credentials,
             last_key_ms: timer::uptime_ms(),
             next_refresh_ms: 0,
             cursor_shown: true,
         };
+        session.update_network_info();
         let (shell, mut out) = session.shell_and_output();
         shell.greet(&mut out);
         shell.prompt(&mut out);
@@ -128,8 +265,15 @@ impl Session {
         session
     }
 
-    pub fn run(mut self) -> ! {
+    /// Handles commands for as long as the machine runs, starting with one that
+    /// was chosen before the start, if there is any.
+    pub fn run(mut self, first_command: Option<&str>) -> ! {
+        if let Some(command) = first_command {
+            self.terminal.set_input(command, command.chars().count());
+            self.submit(command);
+        }
         loop {
+            self.poll_network();
             while let Some(key) = self.typed_ahead.pop_front().or_else(|| self.next_key()) {
                 self.on_key(key);
             }
@@ -197,6 +341,7 @@ impl Session {
             Effect::UseAppearance(look) => self.set_appearance(look),
             Effect::UseLayout(layout) => self.decoder.set_layout(layout),
             Effect::Run(launch) => self.run_program(&launch),
+            Effect::Lookup(name) => self.look_up(&name),
             Effect::ShutDown => self.shut_down(),
             Effect::Restart => {
                 self.show_farewell("Restarting");
@@ -209,6 +354,46 @@ impl Session {
         self.show_input();
         // Commands can change files, memory and services: show it right away.
         self.next_refresh_ms = 0;
+    }
+
+    fn poll_network(&mut self) {
+        if let Some(network) = &mut self.network
+            && network.poll(timer::uptime_ms())
+        {
+            self.update_network_info();
+        }
+    }
+
+    fn update_network_info(&mut self) {
+        let info = self.network.as_ref().map(network::describe);
+        if let Some(address) = info.as_ref().and_then(|info| info.address.as_ref()) {
+            log!("net", "address {address}");
+        }
+        self.machine.set_network(info);
+        self.next_refresh_ms = 0;
+    }
+
+    /// Asks for the addresses of a server and waits for the answer.
+    fn look_up(&mut self, name: &str) {
+        let result = loop {
+            self.poll_network();
+            let Some(network) = &mut self.network else {
+                break Err(String::from("there is no network card that CLOS knows"));
+            };
+            if let Some(result) = network.lookup(name, timer::uptime_ms()) {
+                break result.map_err(|error| error.to_string());
+            }
+            if self.stop_requested() {
+                if let Some(network) = &mut self.network {
+                    network.cancel_lookup();
+                }
+                break Err(String::from("it was stopped"));
+            }
+            self.refresh();
+            arch::wait_for_interrupt(keyboard::has_input);
+        };
+        let (shell, mut out) = self.shell_and_output();
+        shell.lookup_ended(result, &mut out);
     }
 
     fn run_program(&mut self, launch: &Launch) {
@@ -234,6 +419,12 @@ impl Session {
         })?;
         log!("process", "{name} started, {} pages", process.frame_count());
         let mut next_frame_ms = 0;
+        let mut question = Question {
+            editor: LineEditor::with_limit(MAX_ANSWER),
+            asked: None,
+        };
+        // A system call whose answer takes time.
+        let mut unanswered = None;
         let ending = loop {
             if self.stop_requested() {
                 break Ending::Stopped;
@@ -244,20 +435,34 @@ impl Session {
                 self.refresh();
                 self.draw_terminal();
             }
-            match process.run() {
+            self.poll_network();
+            let stop = match unanswered.take() {
+                Some(request) => Stop::Call(request),
+                None => process.run(),
+            };
+            match stop {
                 Stop::Interrupt => {}
                 Stop::Call(request) => {
                     let mut services = ProgramServices {
                         name,
                         shell: &mut self.shell,
                         machine: &self.machine,
+                        network: self.network.as_mut(),
+                        credentials: &self.credentials,
+                        question: &mut question,
+                        keys: &mut self.typed_ahead,
                         out: Printer {
                             terminal: &mut self.terminal,
                             mirror: self.mirror,
                         },
                     };
-                    if let Some(code) = process.answer(request, &mut services) {
-                        break Ending::Exited(code);
+                    match process.answer(request, &mut services) {
+                        Next::Continue(_) => {}
+                        Next::Exit(code) => break Ending::Exited(code),
+                        Next::Wait => {
+                            unanswered = Some(request);
+                            arch::wait_for_interrupt(keyboard::has_input);
+                        }
                     }
                 }
                 Stop::Fault(fault) => {
@@ -275,6 +480,12 @@ impl Session {
             }
         };
         drop(process);
+        if let Some(network) = &mut self.network {
+            network.close();
+        }
+        if question.asked.is_some() {
+            self.terminal.commit_input();
+        }
         let memory = frames::stats();
         log!(
             "process",
@@ -291,6 +502,7 @@ impl Session {
                 self.typed_ahead.clear();
                 return true;
             }
+            self.last_key_ms = timer::uptime_ms();
             if self.typed_ahead.len() < MAX_TYPED_AHEAD {
                 self.typed_ahead.push_back(key);
             }
@@ -413,7 +625,7 @@ impl Session {
             .into(),
             memory: memory.physical,
             heap: memory.heap,
-            services: self.shell.services(),
+            services: self.shell.services(&self.machine),
         }
     }
 }

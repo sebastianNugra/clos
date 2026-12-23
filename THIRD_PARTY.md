@@ -17,44 +17,29 @@ third-party software.
 License 1.1. The files and their licenses are in `crates/clos-ui/assets`. The
 kernel contains glyphs rasterised from them.
 
-## Libraries in the kernel
+## Libraries
 
-The programs only contain the first entry, without `alloc`. All of them are available under the MIT license, reproduced below.
+The kernel and the programs contain open source libraries for Rust, besides
+Rust's own `core`, `alloc` and `compiler_builtins` (MIT or Apache-2.0). The main
+ones are:
 
-| Library | Copyright |
-| --- | --- |
-| Rust `core`, `alloc` and `compiler_builtins` | The Rust Project Developers and contributors |
-| bit_field 0.10.4 | 2016 Philipp Oppermann |
-| bitflags 2.13.2 | 2014 The Rust Project Developers |
-| linked_list_allocator 0.10.6 | 2016 Philipp Oppermann |
-| pc-keyboard 0.9.0 | 2020 Rust Embedded Community Developers |
-| pic8259 0.11.0 | Eric Kidd |
-| spin 0.12.3 | 2014 Mathijs van de Nes |
-| uart_16550 0.10.0 | 2025 Philipp Schuster |
-| volatile 0.4.6 | 2020 Philipp Oppermann |
-| x86_64 0.15.5 | 2018 Philipp Oppermann, 2015 Gerd Zellweger |
+| Library | Purpose | License |
+| --- | --- | --- |
+| x86_64, pic8259, uart_16550, pc-keyboard | Hardware | MIT or Apache-2.0 |
+| linked_list_allocator, spin | Memory and locks | MIT, some also Apache-2.0 |
+| virtio-drivers | Network card and randomness | MIT |
+| smoltcp | TCP/IP, DHCP and DNS | 0BSD |
+| rustls, rustls-webpki | TLS and certificates | Apache-2.0, MIT or ISC |
+| rustls-rustcrypto and the RustCrypto libraries | Cryptography | MIT or Apache-2.0 |
+| curve25519-dalek and related | Cryptography | BSD-3-Clause |
+| webpki-roots | Certificate authorities trusted by Mozilla | CDLA-Permissive-2.0 |
+| serde_json | JSON | MIT or Apache-2.0 |
 
-> Permission is hereby granted, free of charge, to any person obtaining a copy of
-> this software and associated documentation files (the "Software"), to deal in
-> the Software without restriction, including without limitation the rights to
-> use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
-> of the Software, and to permit persons to whom the Software is furnished to do
-> so, subject to the following conditions:
->
-> The above copyright notice and this permission notice shall be included in all
-> copies or substantial portions of the Software.
->
-> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
-> FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-> COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-> IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-> CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+`Cargo.lock` lists all of them with their exact versions. Every build collects
+their full license texts in `/licenses/libraries.txt` of the ISO, and stops if a
+library has a license that has not been reviewed.
 
-## Used only while building
-
-const_fn, rustversion and fontdue with its dependencies. They are not part of the
-kernel. `Cargo.lock` lists the exact versions.
+fontdue and its dependencies are only used while building.
 
 ## Specifications and algorithms
 

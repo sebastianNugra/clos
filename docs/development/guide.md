@@ -5,7 +5,7 @@
 Linux, or Ubuntu under WSL. Tested with Ubuntu 26.04, QEMU 10.2 and Rust 1.100.1.
 
 ```sh
-sudo apt-get install gcc make curl python3 qemu-system-x86 ovmf xorriso gdb
+sudo apt-get install gcc make curl python3 qemu-system-x86 ovmf xorriso openssl gdb
 ```
 
 Install [rustup](https://rustup.rs). `rust-toolchain.toml` pins the compiler and
@@ -48,6 +48,8 @@ fourth argument of `scripts/make-iso.sh` sets it:
 | --- | --- |
 | `clos.keyboard=<layout>` | Layout to start with: `us`, the default of the kernel, or `latam`, the default of the Makefile |
 | `clos.theme`, `clos.accent`, `clos.wallpaper` | Look to start with: the words of each command, separated by commas |
+| `clos.start=<program>` | Program that opens at the start |
+| `clos.test.host=<name>=<address>:<port>` | Makes a name lead to a test server. It still has to prove who it is |
 | `clos.mirror` | Copies the terminal, including what is typed, to the serial log |
 | `clos.test=<fault>` | Provokes a fault once the desktop is ready: `panic`, `page-fault`, `write-code`, `write-code-alias`, `execute-data`, `stack-overflow` or `invalid-opcode` |
 

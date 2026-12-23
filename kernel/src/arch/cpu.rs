@@ -106,3 +106,33 @@ pub fn hypervisor() -> Option<&'static str> {
         _ => "unknown hypervisor",
     })
 }
+
+/// Fills a buffer from the random number generator of the CPU, if it has one
+/// that works.
+pub fn read_random(buffer: &mut [u8]) -> bool {
+    if __cpuid(1).ecx & (1 << 30) == 0 {
+        return false;
+    }
+    buffer.chunks_mut(8).all(|part| {
+        // The generator can be busy for a moment. The manual asks for ten tries.
+        let value = (0..10).find_map(|_| {
+            let (value, valid): (u64, u8);
+            // SAFETY: the CPU has this instruction, and it only writes to
+            // registers and flags.
+            unsafe {
+                core::arch::asm!(
+                    "rdrand {value}",
+                    "setc {valid}",
+                    value = out(reg) value,
+                    valid = out(reg_byte) valid,
+                    options(nomem, nostack),
+                );
+            }
+            (valid == 1).then_some(value)
+        });
+        value.is_some_and(|value| {
+            part.copy_from_slice(&value.to_le_bytes()[..part.len()]);
+            true
+        })
+    })
+}

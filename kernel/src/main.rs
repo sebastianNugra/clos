@@ -13,8 +13,10 @@ mod display;
 mod drivers;
 mod machine;
 mod memory;
+mod network;
 mod panic;
 mod process;
+mod random;
 mod serial;
 mod session;
 
@@ -31,13 +33,13 @@ use clos_ui::splash::Splash;
 use clos_ui::theme::Theme;
 use display::Screen;
 use machine::Machine;
-use session::Session;
+use session::{Options, Session};
 
 use crate::arch::{power, timer};
 use crate::drivers::keyboard;
 
 /// Heap for everything except the screen buffers.
-const BASE_HEAP: usize = 16 * 1024 * 1024;
+const BASE_HEAP: usize = 32 * 1024 * 1024;
 /// How long each boot step stays on screen, so that it can be read.
 const STEP_MS: u64 = 220;
 
@@ -86,6 +88,12 @@ extern "C" fn kernel_main() -> ! {
     });
     let layout = keyboard_layout(&info);
     let mut shell = None;
+    let mut network = None;
+    progress.step("Starting the network", || {
+        log!("random", "secure sources: {}", random::init());
+        network = Some(network::start(&info)?);
+        Ok(())
+    });
     progress.step("Preparing files", || {
         let (files, result) = initial_files();
         shell = Some(Shell::new(Box::new(files), layout, look));
@@ -100,12 +108,17 @@ extern "C" fn kernel_main() -> ! {
         arch::halt_forever()
     };
     let machine = Machine::new(&info, keyboard_works);
-    let session = Session::start(screen, machine, shell, info.has_flag("clos.mirror"));
+    let options = Options {
+        mirror: info.has_flag("clos.mirror"),
+        network,
+        credentials: network::credentials(),
+    };
+    let session = Session::start(screen, machine, shell, options);
     log!("boot", "desktop ready after {} ms", timer::uptime_ms());
     if let Some(fault) = info.option("clos.test") {
         checks::provoke(fault);
     }
-    session.run()
+    session.run(info.option("clos.start"))
 }
 
 /// The files to start with, and whether all programs of the ISO are among them.
@@ -213,7 +226,7 @@ struct Progress {
 }
 
 impl Progress {
-    const STEPS: usize = 6;
+    const STEPS: usize = 7;
 
     fn new(info: &BootInfo, theme: Theme) -> Self {
         let screen = match info.framebuffer {

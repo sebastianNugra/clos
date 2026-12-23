@@ -15,27 +15,18 @@ A virtio-blk driver over PCI, then a filesystem behind the existing `FileSystem`
 trait: FAT32 for exchange with other systems, or a simple journaled format. It
 will count as permanent once a test writes a file, restarts and reads it back.
 
-## 3. Network
+## 3. Better chats
 
-| Layer | Plan |
-| --- | --- |
-| Bus | PCI enumeration, shared with storage |
-| Driver | virtio-net first, as QEMU provides it. e1000 later, for real hardware |
-| Protocols | [smoltcp](https://github.com/smoltcp-rs/smoltcp) for ARP, IP, UDP, TCP, DHCP and DNS |
-| Encryption | TLS in user mode, which needs a source of randomness and trusted time |
-| Interface | Sockets as system calls, behind a new network capability in the policy |
+The chats work, but they forget everything on restart, and keys come from the host.
+Permanent storage would change both. After that: letting Claude use tools, each one
+with a permission of its own and the confirmation of the operator. OpenAI offers to
+sign in with a ChatGPT account to open source programs, which needs a browser or a
+second device.
 
-## 4. A real assistant
+## 4. Real network cards
 
-The path that requests take already exists: provider, proposal, validation,
-policy, audit and emergency stop. A real provider would add:
-
-- a separate process without access to files, devices or the policy;
-- network access limited to the provider's address;
-- credentials given by the user at run time, never stored in the kernel or ISO;
-- confirmation by the user for anything that changes the system.
-
-CLOS will keep working without an assistant, a key or a connection.
+CLOS only knows the virtual card of QEMU. An e1000 driver would add VirtualBox,
+VMware and some physical machines. IPv6 is missing as well.
 
 ## Smaller improvements
 

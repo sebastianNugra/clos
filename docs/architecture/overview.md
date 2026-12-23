@@ -24,6 +24,8 @@ and the programs need QEMU to be tested.
 | `programs/` | The programs, and the small library they share |
 | `crates/clos-abi/` | The system calls, as both sides see them |
 | `crates/clos-core/` | Logic that does not depend on hardware |
+| `crates/clos-net/` | TCP/IP for the kernel |
+| `crates/clos-chat/` | Encryption, HTTP and AI services for programs |
 | `crates/clos-ui/` | Rendering and visual identity, with the fonts |
 | `scripts/` | Limine download and ISO creation |
 | `tests/` | Boot tests in QEMU |
@@ -145,6 +147,24 @@ part. A service is still a module of the kernel, not a process.
 | Storage | Running: in-memory files, lost on restart |
 | Permissions | Running: fixed policy and audit log |
 | System information | Running |
-| Assistant interface | Off by default, offline keywords only |
+| Offline assistant | Off by default, keywords only |
 | Programs | Running: in user mode, one at a time |
-| Scheduler, network | Planned |
+| Network | Running once the machine has an address |
+| Scheduler | Planned |
+
+## Network
+
+```
+ claude, chatgpt, fetch   chat, HTTP, JSON, TLS (clos-chat)          ring 3
+ ----------------------   system calls: connect, send, receive
+ kernel                   permission for this server, TCP/IP (clos-net)
+ virtio                   packets, in memory shared with the card
+```
+
+The network card has no interrupt. The main loop asks it for packets each time it
+wakes up, about 250 times per second. Calls that take time do not block the kernel:
+it keeps the request, goes on with the desktop, and tries again later.
+
+`clos-chat` and `clos-net` have no `unsafe` code and do not know about CLOS. The first
+one can also be tried on the development machine:
+`cargo run -p clos-chat --example connect -- example.com`.

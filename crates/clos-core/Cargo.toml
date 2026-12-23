@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 clos-abi = { path = "../clos-abi" }
 pc-keyboard = "=0.9.0"
+sha2 = { version = "0.11", default-features = false }

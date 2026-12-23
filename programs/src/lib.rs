@@ -3,6 +3,8 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod heap;
+pub mod network;
 pub mod sys;
 
 use core::fmt;
@@ -46,6 +48,15 @@ macro_rules! entry {
 pub unsafe fn argument(address: *const u8, length: usize) -> &'static str {
     // SAFETY: forwarded from this function's contract.
     unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(address, length)) }
+}
+
+/// Gives a program memory that it can allocate from, in bytes.
+#[macro_export]
+macro_rules! heap {
+    ($size:expr) => {
+        #[global_allocator]
+        static HEAP: $crate::heap::ProgramHeap<{ $size }> = $crate::heap::ProgramHeap::new();
+    };
 }
 
 struct Terminal;

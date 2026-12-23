@@ -11,8 +11,10 @@ use core::hint::black_box;
 use core::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
 
 use clos_abi::{Call, Error, MAX_WRITE, decode, encode};
-use clos_programs::{entry, print, println, sys};
+use clos_programs::{entry, heap, print, println, sys};
 
+// It allocates nothing, but the library that it shares with others could.
+heap!(16);
 entry!(main);
 
 /// Exit code of an attack that nobody stopped.
@@ -74,6 +76,7 @@ static EXPERIMENTS: &[Experiment] = experiments! {
     "exit", "end with code 7" => |_| 7;
     "clean", "look for data left behind by other programs" => |_| clean();
     "calls", "make system calls with bad arguments" => |_| calls();
+    "network", "connect to a server and get the keys of the operator" => |_| network();
 };
 
 /// Runs instructions that end the program, unless something is very wrong.
@@ -109,6 +112,26 @@ fn main(argument: &str) -> u8 {
             }
             u8::from(!name.is_empty())
         }
+    }
+}
+
+/// This program has no server and no key of its own.
+fn network() -> u8 {
+    let mut buffer = [0; 1024];
+    let attempts = [
+        sys::connect("api.anthropic.com"),
+        sys::connect("example.com"),
+        sys::credential(&mut buffer).map(|_| ()),
+    ];
+    let denied = attempts
+        .iter()
+        .filter(|attempt| **attempt == Err(Error::Denied))
+        .count();
+    println!("{denied} of {} attempts were denied.", attempts.len());
+    if denied == attempts.len() {
+        0
+    } else {
+        NOT_STOPPED
     }
 }
 
@@ -284,7 +307,7 @@ fn calls() -> u8 {
     for &(what, number, address, length, expected) in checks {
         // SAFETY: the only calls that the kernel should accept fill no buffer. If
         // it accepts another one, that is the error this looks for.
-        let answer = unsafe { sys::raw(number, address, length) };
+        let answer = unsafe { sys::raw(number, address, length, 0) };
         if answer == encode(expected) {
             print!("  ok     ");
         } else {

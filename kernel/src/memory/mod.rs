@@ -1,5 +1,6 @@
 //! Physical memory, the kernel heap and address spaces.
 
+pub mod device;
 pub mod frames;
 pub mod heap;
 pub mod paging;

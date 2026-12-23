@@ -46,12 +46,16 @@ pub enum Capability {
     RunPrograms,
     /// Write to the terminal.
     UseTerminal,
+    /// Connect to servers. For programs, `grants` says to which ones.
+    UseNetwork,
+    /// Get a key of the operator. For programs, `grants` says which one.
+    UseCredentials,
     ChangePolicy,
     AccessHardware,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 10] = [
+    pub const ALL: [Capability; 12] = [
         Capability::ReadSystemInfo,
         Capability::ReadFiles,
         Capability::WriteFiles,
@@ -60,6 +64,8 @@ impl Capability {
         Capability::ControlPower,
         Capability::RunPrograms,
         Capability::UseTerminal,
+        Capability::UseNetwork,
+        Capability::UseCredentials,
         Capability::ChangePolicy,
         Capability::AccessHardware,
     ];
@@ -74,6 +80,8 @@ impl Capability {
             Capability::ControlPower => "control power",
             Capability::RunPrograms => "run programs",
             Capability::UseTerminal => "use the terminal",
+            Capability::UseNetwork => "use the network",
+            Capability::UseCredentials => "use credentials",
             Capability::ChangePolicy => "change the security policy",
             Capability::AccessHardware => "access hardware directly",
         }
@@ -95,11 +103,13 @@ pub const fn decide(subject: Subject, capability: Capability) -> Decision {
         (
             Subject::Operator,
             ReadSystemInfo | ReadFiles | WriteFiles | ChangePreferences | ControlAssistant
-            | RunPrograms | UseTerminal,
+            | RunPrograms | UseTerminal | UseNetwork,
         ) => Decision::Allow,
         (Subject::Operator, ControlPower) => Decision::Confirm,
         (Subject::Assistant, ReadSystemInfo | ReadFiles) => Decision::Allow,
-        (Subject::Program, ReadSystemInfo | UseTerminal) => Decision::Allow,
+        (Subject::Program, ReadSystemInfo | UseTerminal | UseNetwork | UseCredentials) => {
+            Decision::Allow
+        }
         _ => Decision::Deny,
     }
 }
@@ -217,10 +227,17 @@ mod tests {
     }
 
     #[test]
-    fn programs_only_reach_the_terminal_and_public_facts() {
+    fn programs_cannot_touch_files_settings_or_hardware() {
+        // `grants` narrows the last two down to one server and one key for each
+        // program, and to nothing for most of them.
         assert_eq!(
             allowed_to(Subject::Program),
-            [Capability::ReadSystemInfo, Capability::UseTerminal]
+            [
+                Capability::ReadSystemInfo,
+                Capability::UseTerminal,
+                Capability::UseNetwork,
+                Capability::UseCredentials,
+            ]
         );
     }
 

@@ -22,6 +22,7 @@ const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
 const WRITE_THROUGH: u64 = 1 << 3;
+const NO_CACHE: u64 = 1 << 4;
 /// Marks a large page above level 1. At level 1 the same bit is `PAT`.
 const LARGE: u64 = 1 << 7;
 const PAT: u64 = 1 << 7;
@@ -76,6 +77,9 @@ pub enum Cache {
     /// It is entry 5 of the page attribute table, as Limine sets it up. In the
     /// table that a CPU starts with, that entry is slower but just as correct.
     WriteCombining,
+    /// For the registers of devices: every access reaches the device, in order.
+    /// It is entry 3 of the page attribute table, in every CPU.
+    Uncached,
 }
 
 /// Where a virtual address leads to.
@@ -382,6 +386,7 @@ fn encode(mapping: Mapping, level: u32) -> u64 {
             cache == Cache::WriteCombining,
             WRITE_THROUGH | pat_bit(level),
         ),
+        (cache == Cache::Uncached, WRITE_THROUGH | NO_CACHE),
     ] {
         if condition {
             entry |= bits;
@@ -398,6 +403,8 @@ fn decode(entry: u64, level: u32, access: Access) -> Mapping {
         access,
         cache: if entry & combining == combining {
             Cache::WriteCombining
+        } else if entry & NO_CACHE != 0 {
+            Cache::Uncached
         } else {
             Cache::WriteBack
         },
@@ -546,6 +553,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pages(&memory, &tables).len(), 1024);
+    }
+
+    #[test]
+    fn device_registers_are_not_cached() {
+        let (mut memory, tables) = setup();
+        tables
+            .map(
+                &mut memory,
+                LARGE_KERNEL,
+                0xfe00_0000,
+                PAGE_SIZE,
+                Access::WRITE,
+                Cache::Uncached,
+            )
+            .unwrap();
+        let page = pages(&memory, &tables)[0];
+        assert_eq!(page.mapping.cache, Cache::Uncached);
+        let level1 = tables.table(&mut memory, LARGE_KERNEL, 1).unwrap();
+        let bits = 1 << 7 | 1 << 4 | 1 << 3;
+        let entry = (0..512)
+            .map(|index| memory.read(level1, index))
+            .find(|e| *e != 0);
+        assert_eq!(entry.unwrap() & bits, 1 << 4 | 1 << 3);
     }
 
     #[test]

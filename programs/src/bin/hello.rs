@@ -5,8 +5,10 @@
 
 use core::arch::asm;
 
-use clos_programs::{entry, println, sys};
+use clos_programs::{entry, heap, println, sys};
 
+// It allocates nothing, but the library that it shares with others could.
+heap!(16);
 entry!(main);
 
 fn main(argument: &str) -> u8 {

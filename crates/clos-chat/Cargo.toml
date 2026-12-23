@@ -1,0 +1,13 @@
+[package]
+name = "clos-chat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["tls12"] }
+rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["alloc", "tls12"] }
+webpki-roots = "=1.0.12"

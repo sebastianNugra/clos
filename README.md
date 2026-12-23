@@ -4,12 +4,13 @@ An experimental operating system for x86_64 with its own kernel, written in
 Rust. It boots from its own ISO through the [Limine](https://github.com/Limine-Bootloader/Limine)
 bootloader and does not contain or need Linux.
 
-![A program greets, another one is stopped for reading kernel memory](docs/images/shell.png)
+![A chat in the terminal of CLOS, here with the test server](docs/images/chat.png)
 
-Version 0.2 is a small system that really works, not a finished one. It runs
-programs in user mode, isolated from the kernel, but only one at a time. The shell
-and the desktop are still part of the kernel, files live in memory only, and there
-is no network. It has been tested in QEMU and never on physical hardware.
+Version 0.3 is a small system that really works, not a finished one. It connects to
+the Internet and opens a chat with Claude when it starts. Programs run in user mode,
+isolated from the kernel, but only one at a time. The shell and the desktop are still
+part of the kernel, and files live in memory only. It has been tested in QEMU and
+never on physical hardware.
 
 ## Try it
 
@@ -30,6 +31,35 @@ make run-bios   # the same with BIOS
 The ISO ends up in `build/clos.iso`. Type `help` inside CLOS to see its commands,
 `run hello` to run a program, and `run probe` for a list of attacks that you can
 watch CLOS stop.
+
+### Chat with Claude or ChatGPT
+
+CLOS opens Claude when it starts. `/exit` leads to the shell, and `claude` or
+`chatgpt` open a chat again. `make run START=chatgpt` starts with ChatGPT, and
+`make run START=` with the shell.
+
+Everybody uses their own API key, from the
+[Claude Console](https://platform.claude.com) or the
+[OpenAI platform](https://platform.openai.com). Questions are billed to that account,
+apart from any subscription. Signing in with a claude.ai account is not possible:
+[Anthropic does not allow it](https://code.claude.com/docs/en/legal-and-compliance) in
+programs of others.
+
+Put the key in a file, and CLOS gets it at every start. It never becomes part of the
+ISO:
+
+```sh
+mkdir -p ~/.clos && chmod 700 ~/.clos
+nano ~/.clos/anthropic.key    # or openai.key
+chmod 600 ~/.clos/*.key
+```
+
+Without a file, the chat asks for the key. What you type in a chat is sent to that
+service. The chat cannot see files or run commands.
+
+`fetch example.com` shows a web page as text, and `net` the state of the network.
+
+### Make it yours
 
 CLOS starts with the Latin American keyboard layout. Use `make run KEYBOARD=us` for
 the US one, or change it at any time with the command `keyboard us`.
@@ -71,7 +101,10 @@ Verified in QEMU means that `make test` boots the ISO and checks it.
 | Files in memory, behind a VFS interface | Verified in QEMU, unit tested |
 | Shutdown and restart through ACPI | Verified in QEMU |
 | Permission policy and audit log | Verified in QEMU, unit tested |
-| Assistant interface | Works with an offline keyword matcher. There is no AI model |
+| Network card, DHCP, DNS and TCP | Verified in QEMU, unit tested |
+| Encrypted connections with verified servers | Verified in QEMU with a test server and an impostor, and by hand with real ones |
+| Chat with Claude and ChatGPT | Verified in QEMU with a test server. With the real Claude service, only up to the rejection of a wrong key |
+| Each program gets its own server and key only | Verified in QEMU, unit tested |
 | Several programs at a time, programs that use files | Planned |
 | Permanent storage, network, sound, mouse | Planned |
 

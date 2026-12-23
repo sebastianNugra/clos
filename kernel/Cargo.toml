@@ -15,9 +15,11 @@ bench = false
 [dependencies]
 clos-abi = { path = "../crates/clos-abi" }
 clos-core = { path = "../crates/clos-core" }
+clos-net = { path = "../crates/clos-net" }
 clos-ui = { path = "../crates/clos-ui" }
 linked_list_allocator = { version = "=0.10.6", default-features = false }
 pic8259 = { version = "=0.11.0", default-features = false, features = ["stable"] }
 spin = { version = "=0.12.3", default-features = false, features = ["mutex", "spin_mutex", "once"] }
 uart_16550 = "=0.10.0"
+virtio-drivers = { version = "=0.14.0", default-features = false, features = ["alloc"] }
 x86_64 = { version = "=0.15.5", default-features = false, features = ["instructions"] }

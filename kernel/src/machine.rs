@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use clos_core::system::{MemoryInfo, Meter, System, SystemInfo};
+use clos_core::system::{MemoryInfo, Meter, NetworkInfo, System, SystemInfo};
 
 use crate::arch::{cpu, timer};
 use crate::boot::{self, BootInfo};
@@ -14,9 +14,14 @@ pub struct Machine {
     info: SystemInfo,
     boot_timestamp: Option<i64>,
     regions: Vec<(&'static str, u64)>,
+    network: Option<NetworkInfo>,
 }
 
 impl Machine {
+    pub fn set_network(&mut self, network: Option<NetworkInfo>) {
+        self.network = network;
+    }
+
     pub fn new(boot: &BootInfo, keyboard_works: bool) -> Self {
         let mut regions: Vec<(&'static str, u64)> = Vec::new();
         for region in boot::memory_map() {
@@ -41,6 +46,7 @@ impl Machine {
             },
             boot_timestamp: boot.boot_timestamp,
             regions,
+            network: None,
         }
     }
 }
@@ -71,5 +77,9 @@ impl System for Machine {
 
     fn unix_time(&self) -> Option<i64> {
         Some(self.boot_timestamp? + (timer::uptime_ms() / 1000) as i64)
+    }
+
+    fn network(&self) -> Option<&NetworkInfo> {
+        self.network.as_ref()
     }
 }

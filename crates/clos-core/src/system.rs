@@ -45,6 +45,17 @@ pub struct MemoryInfo {
     pub regions: Vec<(&'static str, u64)>,
 }
 
+/// The network card and what the network told this machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetworkInfo {
+    pub card: &'static str,
+    pub hardware_address: String,
+    /// Address, gateway and name server, once there are any.
+    pub address: Option<String>,
+    pub gateway: Option<String>,
+    pub name_server: Option<String>,
+}
+
 /// State of a part of the system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceState {
@@ -78,4 +89,6 @@ pub trait System {
     fn uptime_ms(&self) -> u64;
     /// Seconds since the Unix epoch, if the machine has a clock.
     fn unix_time(&self) -> Option<i64>;
+    /// `None` without a network card that CLOS knows.
+    fn network(&self) -> Option<&NetworkInfo>;
 }

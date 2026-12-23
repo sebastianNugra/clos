@@ -8,11 +8,13 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::net::Ipv4Addr;
 
 use crate::appearance::{Appearance, COLORS, PALETTES, Pattern};
 use crate::assistant::{Assistant, Cancel, KeywordProvider, Refusal, State, TOOLS, ToolId};
 use crate::files::PROGRAMS;
 use crate::format::{DateTime, duration, size};
+use crate::grants::is_host_name;
 use crate::keyboard::Layout;
 use crate::program::{Ending, Launch};
 use crate::security::{AuditLog, Capability, Decision, Outcome, Subject, decide};
@@ -29,6 +31,8 @@ pub enum Effect {
     UseLayout(Layout),
     /// Afterwards, the kernel calls [`Shell::program_ended`].
     Run(Launch),
+    /// Find the addresses of this name and call [`Shell::lookup_ended`].
+    Lookup(String),
     ShutDown,
     Restart,
 }
@@ -88,6 +92,8 @@ static COMMANDS: &[Command] = commands! {
     "uptime", "uptime", "Show the time since boot", ReadSystemInfo => Shell::uptime;
     "date", "date", "Show the date and time in UTC", ReadSystemInfo => Shell::date;
     "services", "services", "List the system services", ReadSystemInfo => Shell::list_services;
+    "net", "net", "Show the state of the network", ReadSystemInfo => Shell::net;
+    "lookup", "lookup <name>", "Find the address of a server", UseNetwork => Shell::lookup;
     "audit", "audit", "Show recent security events", ReadSystemInfo => Shell::show_audit;
     "ls", "ls [path]", "List a directory", ReadFiles => Shell::ls;
     "cd", "cd [path]", "Change the current directory", ReadFiles => Shell::cd;
@@ -174,7 +180,17 @@ impl Shell {
         let Some((name, arguments)) = words.split_first() else {
             return Effect::None;
         };
-        let Some(command) = find_command(name) else {
+        // The programs of the ISO can be started by their name alone.
+        let as_program: Vec<String>;
+        let (command, arguments) = match find_command(name) {
+            Some(command) => (Some(command), arguments),
+            None if self.is_program(name) => {
+                as_program = words.clone();
+                (find_command("run"), as_program.as_slice())
+            }
+            None => (None, arguments),
+        };
+        let Some(command) = command else {
             out.write(Style::Error, &format!("Unknown command: {name}. "));
             out.line(Style::Text, "Type help to see the list.");
             return Effect::None;
@@ -203,6 +219,15 @@ impl Shell {
             Err(Failure::Message(message)) => out.line(Style::Error, &message),
         }
         Effect::None
+    }
+
+    fn is_program(&self, name: &str) -> bool {
+        programs()
+            .and_then(|programs| programs.resolve(name))
+            .ok()
+            .filter(|path| !name.contains('/') && path.split_last().is_some())
+            .and_then(|path| self.storage.metadata(&path).ok())
+            .is_some_and(|metadata| metadata.kind == NodeKind::File)
     }
 
     /// Drops an operation that waits for confirmation, if there is one.
@@ -246,25 +271,25 @@ impl Shell {
     }
 
     /// Parts of the system and whether they really exist.
-    pub fn services(&self) -> Vec<Service> {
+    pub fn services(&self, system: &dyn System) -> Vec<Service> {
         use ServiceState::{Off, Planned, Running};
         let assistant = match self.assistant.state() {
             State::On => Running,
             State::Off | State::Locked => Off,
+        };
+        let network = match system.network() {
+            Some(info) if info.address.is_some() => Running,
+            _ => Off,
         };
         [
             ("Event dispatcher", "timer and keyboard events", Running),
             ("Storage", "in-memory files, lost on restart", Running),
             ("Permissions", "fixed policy and audit log", Running),
             ("System information", "CPU, memory and boot data", Running),
-            (
-                "Assistant interface",
-                "offline keywords, no AI model",
-                assistant,
-            ),
+            ("Offline assistant", "keywords only, no AI model", assistant),
             ("Programs", "in user mode, one at a time", Running),
             ("Scheduler", "needs the APIC timer", Planned),
-            ("Network", "needs drivers and TCP/IP", Planned),
+            ("Network", "outgoing connections only", network),
         ]
         .into_iter()
         .map(|(name, detail, state)| Service {
@@ -455,11 +480,11 @@ impl Shell {
     fn list_services(
         &mut self,
         args: &[String],
-        _: &dyn System,
+        system: &dyn System,
         out: &mut dyn Output,
     ) -> CommandResult {
         no_arguments(args)?;
-        for service in self.services() {
+        for service in self.services(system) {
             let style = match service.state {
                 ServiceState::Running => Style::Accent,
                 ServiceState::Off => Style::Warning,
@@ -504,6 +529,57 @@ impl Shell {
             );
         }
         Ok(Effect::None)
+    }
+
+    fn net(&mut self, args: &[String], system: &dyn System, out: &mut dyn Output) -> CommandResult {
+        no_arguments(args)?;
+        let network = system
+            .network()
+            .ok_or_else(|| Failure::Message("There is no network card that CLOS knows.".into()))?;
+        field(out, "Card", network.card);
+        field(out, "Hardware address", &network.hardware_address);
+        for (label, value) in [
+            ("Address", &network.address),
+            ("Gateway", &network.gateway),
+            ("Name server", &network.name_server),
+        ] {
+            field(out, label, value.as_deref().unwrap_or("none yet"));
+        }
+        Ok(Effect::None)
+    }
+
+    fn lookup(&mut self, args: &[String], _: &dyn System, _: &mut dyn Output) -> CommandResult {
+        let [name] = args else {
+            return Err(Failure::Usage);
+        };
+        if !is_host_name(name) {
+            let message =
+                format!("{name} is not the name of a server. Example: lookup example.com");
+            return Err(Failure::Message(message));
+        }
+        Ok(Effect::Lookup(name.to_ascii_lowercase()))
+    }
+
+    /// Shows what a lookup found, or why it found nothing.
+    pub fn lookup_ended(&self, result: Result<Vec<Ipv4Addr>, String>, out: &mut dyn Output) {
+        match result {
+            Ok(addresses) => {
+                for address in addresses {
+                    out.line(Style::Text, &address.to_string());
+                }
+            }
+            Err(problem) => out.line(Style::Error, &format!("It did not work: {problem}.")),
+        }
+    }
+
+    /// Writes down that a program connected to a server.
+    pub fn program_connected(&mut self, name: &str, host: &str, system: &dyn System) {
+        self.audit.record(
+            system.uptime_ms(),
+            Subject::Program,
+            Outcome::Allowed,
+            &format!("{name}: connect to {host}"),
+        );
     }
 
     // Commands about files.
@@ -1012,12 +1088,13 @@ mod tests {
     use super::*;
     use crate::files::InitialFiles;
     use crate::program::Fault;
-    use crate::system::{MemoryInfo, Meter, SystemInfo};
+    use crate::system::{MemoryInfo, Meter, NetworkInfo, SystemInfo};
 
     #[derive(Default)]
     struct FakeSystem {
         info: SystemInfo,
         clock: Option<i64>,
+        network: Option<NetworkInfo>,
     }
 
     impl System for FakeSystem {
@@ -1045,6 +1122,10 @@ mod tests {
 
         fn unix_time(&self) -> Option<i64> {
             self.clock
+        }
+
+        fn network(&self) -> Option<&NetworkInfo> {
+            self.network.as_ref()
         }
     }
 
@@ -1265,6 +1346,59 @@ mod tests {
         assert!(output(&mut shell, "accent").contains("Usage"));
         assert!(output(&mut shell, "wallpaper mauve").contains("not a color"));
         assert!(output(&mut shell, "theme blue").contains("no theme"));
+    }
+
+    #[test]
+    fn programs_can_be_started_by_name() {
+        let mut shell = shell();
+        for line in ["hello a b", "run hello a b"] {
+            let Effect::Run(launch) = run(&mut shell, line).0 else {
+                panic!("{line}");
+            };
+            assert_eq!(
+                (launch.name.as_str(), launch.argument.as_str()),
+                ("hello", "a b")
+            );
+        }
+        for line in ["nothing", "../README", "/programs/hello", "..", "."] {
+            assert!(
+                output(&mut shell, line).contains("Unknown command"),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn network_commands() {
+        let mut shell = shell();
+        assert!(output(&mut shell, "net").contains("no network card"));
+        assert_eq!(
+            run(&mut shell, "lookup Example.com").0,
+            Effect::Lookup("example.com".into())
+        );
+        for line in ["lookup localhost", "lookup 10.0.2.2", "lookup"] {
+            output(&mut shell, line);
+        }
+        let system = FakeSystem {
+            network: Some(NetworkInfo {
+                address: Some("10.0.2.15".into()),
+                ..Default::default()
+            }),
+            ..FakeSystem::default()
+        };
+        let mut out = Printed::default();
+        shell.execute("net", &system, &mut out);
+        assert!(out.0.contains("10.0.2.15") && out.0.contains("none yet"));
+        let state = |system: &dyn System| {
+            let services = shell.services(system);
+            services
+                .iter()
+                .find(|service| service.name == "Network")
+                .unwrap()
+                .state
+        };
+        assert_eq!(state(&system), ServiceState::Running);
+        assert_eq!(state(&FakeSystem::default()), ServiceState::Off);
     }
 
     #[test]

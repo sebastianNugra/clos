@@ -15,8 +15,11 @@
 /// Interrupt vector of system calls.
 pub const VECTOR: u8 = 0x80;
 
-/// Most bytes that one call can write.
+/// Most bytes that one call can write, send, receive or fill.
 pub const MAX_WRITE: usize = 4096;
+
+/// Room that a program has to offer for a typed line, in bytes.
+pub const MAX_LINE: usize = 4096;
 
 /// What a program can ask for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,15 +37,46 @@ pub enum Call {
     Version = 3,
     /// `power_off()`: turns the machine off. The policy denies it to programs.
     PowerOff = 4,
+    /// `random(address, length)`: fills a buffer with unpredictable bytes.
+    Random = 5,
+    /// `time()`: returns the seconds since 1970-01-01 in UTC.
+    Time = 6,
+    /// `columns()`: returns how many characters fit in a line of the terminal.
+    Columns = 7,
+    /// `read_line(address, length, hidden)`: waits until the operator has typed
+    /// a line, stores it and returns its length. The buffer needs room for
+    /// [`MAX_LINE`] bytes. If `hidden` is not zero, the text is not shown.
+    ReadLine = 8,
+    /// `credential(address, length)`: stores the key that this program may use.
+    Credential = 9,
+    /// `connect(address, length)`: connects to the HTTPS port of the server with
+    /// that name. The policy allows one server for each program.
+    Connect = 10,
+    /// `send(address, length)`: sends data and returns how much of it was taken.
+    Send = 11,
+    /// `receive(address, length)`: waits for data, stores it and returns its
+    /// length. Zero means that the server has ended the connection.
+    Receive = 12,
+    /// `disconnect()`: ends the connection.
+    Disconnect = 13,
 }
 
 impl Call {
-    pub const ALL: [Call; 5] = [
+    pub const ALL: [Call; 14] = [
         Call::Exit,
         Call::Write,
         Call::Uptime,
         Call::Version,
         Call::PowerOff,
+        Call::Random,
+        Call::Time,
+        Call::Columns,
+        Call::ReadLine,
+        Call::Credential,
+        Call::Connect,
+        Call::Send,
+        Call::Receive,
+        Call::Disconnect,
     ];
 
     pub const fn number(self) -> u64 {
@@ -67,15 +101,27 @@ pub enum Error {
     BadText = 4,
     /// The security policy does not allow it.
     Denied = 5,
+    /// This machine does not have it: randomness, a clock, a key or a network.
+    NotAvailable = 6,
+    UnknownHost = 7,
+    /// The server refused the connection or broke it.
+    Refused = 8,
+    TimedOut = 9,
+    NotConnected = 10,
 }
 
 impl Error {
-    pub const ALL: [Error; 5] = [
+    pub const ALL: [Error; 10] = [
         Error::UnknownCall,
         Error::BadAddress,
         Error::BadLength,
         Error::BadText,
         Error::Denied,
+        Error::NotAvailable,
+        Error::UnknownHost,
+        Error::Refused,
+        Error::TimedOut,
+        Error::NotConnected,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -85,6 +131,11 @@ impl Error {
             Error::BadLength => "bad length",
             Error::BadText => "bad text",
             Error::Denied => "denied",
+            Error::NotAvailable => "not available",
+            Error::UnknownHost => "unknown host",
+            Error::Refused => "refused",
+            Error::TimedOut => "timed out",
+            Error::NotConnected => "not connected",
         }
     }
 }

@@ -1,10 +1,25 @@
 [workspace]
 resolver = "3"
-members = ["kernel", "programs", "crates/clos-abi", "crates/clos-core", "crates/clos-ui"]
-default-members = ["crates/clos-abi", "crates/clos-core", "crates/clos-ui"]
+members = [
+    "kernel",
+    "programs",
+    "crates/clos-abi",
+    "crates/clos-chat",
+    "crates/clos-core",
+    "crates/clos-net",
+    "crates/clos-ui",
+]
+# The rest only builds for bare metal.
+default-members = [
+    "crates/clos-abi",
+    "crates/clos-chat",
+    "crates/clos-core",
+    "crates/clos-net",
+    "crates/clos-ui",
+]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/sebastianNugra/clos"

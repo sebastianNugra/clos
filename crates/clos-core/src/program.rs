@@ -9,11 +9,11 @@ use core::fmt;
 pub const IMAGE_START: u64 = 0x40_0000;
 pub const IMAGE_END: u64 = 0x4000_0000;
 /// Most memory that the code and data of a program can take.
-pub const MAX_IMAGE_SIZE: u64 = 4 * 1024 * 1024;
+pub const MAX_IMAGE_SIZE: u64 = 8 * 1024 * 1024;
 
 /// The stack grows down from here, far away from the image and next to nothing.
 pub const STACK_TOP: u64 = 0x7fff_f000_0000;
-pub const STACK_SIZE: u64 = 64 * 1024;
+pub const STACK_SIZE: u64 = 256 * 1024;
 
 /// Longest text that can be given to a program, in bytes.
 pub const MAX_ARGUMENT: usize = 1024;

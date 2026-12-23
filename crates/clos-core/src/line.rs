@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use crate::input::Key;
 
-const MAX_LENGTH: usize = 256;
+const DEFAULT_LIMIT: usize = 256;
 const MAX_HISTORY: usize = 50;
 
 /// Result of a key press.
@@ -21,8 +21,9 @@ pub enum LineEvent {
     Cancelled,
 }
 
-#[derive(Default)]
 pub struct LineEditor {
+    /// Most characters in a line.
+    limit: usize,
     text: Vec<char>,
     cursor: usize,
     history: Vec<String>,
@@ -32,7 +33,22 @@ pub struct LineEditor {
 
 impl LineEditor {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_limit(DEFAULT_LIMIT)
+    }
+
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            limit,
+            text: Vec::new(),
+            cursor: 0,
+            history: Vec::new(),
+            browsing: None,
+        }
+    }
+
+    /// Discards the text without adding it to the history.
+    pub fn clear(&mut self) {
+        self.reset();
     }
 
     pub fn text(&self) -> String {
@@ -50,14 +66,14 @@ impl LineEditor {
 
     /// Replaces the text and moves the cursor to its end.
     pub fn set_text(&mut self, text: &str) {
-        self.text = text.chars().take(MAX_LENGTH).collect();
+        self.text = text.chars().take(self.limit).collect();
         self.cursor = self.text.len();
     }
 
     pub fn handle(&mut self, key: Key) -> LineEvent {
         match key {
             Key::Character(character) => {
-                if self.text.len() < MAX_LENGTH {
+                if self.text.len() < self.limit {
                     self.text.insert(self.cursor, character);
                     self.cursor += 1;
                 }
@@ -142,6 +158,12 @@ impl LineEditor {
     }
 }
 
+impl Default for LineEditor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,7 +229,7 @@ mod tests {
     fn length_is_limited() {
         let mut editor = LineEditor::new();
         type_text(&mut editor, &"x".repeat(1000));
-        assert_eq!(editor.text().len(), MAX_LENGTH);
+        assert_eq!(editor.text().len(), DEFAULT_LIMIT);
     }
 
     #[test]

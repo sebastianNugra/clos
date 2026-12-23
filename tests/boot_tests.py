@@ -4,7 +4,8 @@
 Every test gets its own ISO and its own virtual machine. The tests press keys
 through QEMU's monitor, read the kernel's serial log and take screenshots.
 
-    boot_tests.py <kernel> <programs> [--only NAME] [--screenshots DIR] [--jobs N]
+    boot_tests.py <kernel> <programs> <test programs> <test certificates>
+        [--only NAME] [--screenshots DIR] [--jobs N]
 """
 
 import argparse
@@ -19,6 +20,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from fake_services import GOOD_KEY, Service
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OVMF = "/usr/share/OVMF/OVMF_CODE_4M.fd"
@@ -51,7 +54,7 @@ class Machine:
         command = ["qemu-system-x86_64", "-display", "none", "-cdrom", str(iso)]
         command += ["-serial", f"file:{self.log_path}"]
         command += ["-qmp", f"unix:{monitor},server=on,wait=off"]
-        defaults = {"-machine": "q35", "-m": "512M", "-vga": "std"}
+        defaults = {"-machine": "q35", "-m": "512M", "-vga": "std", "-nic": "none"}
         for option, value in {**defaults, **options}.items():
             command += [option, value]
         if uefi:
@@ -188,6 +191,153 @@ def boot_test(name, cmdline="", resolution="1280x800", uefi=True, prepare=None, 
     return register
 
 
+NETWORK = {"nic": "user,model=virtio-net-pci", "device": "virtio-rng-pci"}
+
+# Tests that talk to the fake services: host that they stand for, whether the
+# programs trust them, and the key that CLOS gets.
+SERVICES = {}
+
+
+def service_test(name, host, start="", trusted=True, key=None):
+    cmdline = f"clos.mirror clos.test.host={host}=10.0.2.2:@PORT@"
+    if start:
+        cmdline += f" clos.start={start}"
+    SERVICES[name] = (trusted, key)
+    return boot_test(name, cmdline=cmdline, uefi=False, **NETWORK)
+
+
+def ask(vm, question, *expected):
+    """Asks a chat program something."""
+    vm.type(question + "\n")
+    vm.expect(question + "\n", 15)
+    for text in expected:
+        vm.expect(text, 20)
+    vm.expect("\n> ", 20)
+
+
+@service_test("chat", "api.anthropic.com", start="claude", key=GOOD_KEY)
+def chat(vm):
+    vm.expect("Claude on CLOS", BOOT_TIMEOUT)
+    vm.expect("\n> ", 10)
+    ask(vm, "hola", "¡Hola! Soy un servidor de prueba.")
+    vm.screenshot("chat")
+    ask(vm, "busy", "try later (529: Overloaded)")
+    ask(vm, "refuse", "declined")
+    ask(vm, "cut", "It did not work")
+    ask(vm, "slow", "The answer took a while.")
+    # Only the two exchanges that worked are part of the conversation.
+    ask(vm, "count", "This request has 5 messages.")
+    ask(vm, "/usage", "tokens sent")
+    ask(vm, "/new", "starts over")
+    ask(vm, "count", "This request has 1 messages.")
+    ask(vm, "/model haiku", "claude-haiku-5-5")
+    ask(vm, "long", "word1499 END")
+    time.sleep(0.3)
+    vm.screenshot("chat-long")
+    vm.type("/exit\n")
+    vm.expect("claude ended")
+    vm.run("audit", "claude: connect to api.anthropic.com")
+
+    questions = [body for path, _, body in vm.service.requests if path == "/v1/messages"]
+    counting = questions[5]
+    thinking = {"type": "thinking", "thinking": "", "signature": "signed"}
+    if counting["messages"][1]["content"][0] != thinking:
+        raise Failure(f"the thinking block changed: {counting['messages'][1]}")
+    if (counting["model"], questions[-1]["model"]) != ("claude-opus-5-6", "claude-haiku-5-5"):
+        raise Failure("the wrong model was asked")
+    if GOOD_KEY in vm.log():
+        raise Failure("the key was logged")
+
+
+@service_test("chat-impostor", "api.anthropic.com", start="claude", trusted=False, key=GOOD_KEY)
+def chat_impostor(vm):
+    vm.expect("Claude on CLOS", BOOT_TIMEOUT)
+    vm.expect("\n> ", 10)
+    ask(vm, "hola", "not secure: no known authority vouches for the server")
+    vm.screenshot("chat-impostor")
+    if vm.service.requests:
+        raise Failure(f"the impostor got a request: {vm.service.requests}")
+
+
+@service_test("chat-key", "api.anthropic.com", start="claude")
+def chat_key(vm):
+    vm.expect("API key (hidden", BOOT_TIMEOUT)
+    vm.type("wrong-key\n")
+    vm.expect("\n> ", 10)
+    vm.type("hola\n")
+    vm.expect("not accepted: invalid test key", 20)
+    vm.expect("API key (hidden")
+    vm.type(GOOD_KEY[:-1])
+    time.sleep(0.3)
+    vm.screenshot("chat-key")
+    vm.type(GOOD_KEY[-1] + "\n")
+    vm.expect("Ask again")
+    ask(vm, "hola", "¡Hola!")
+    if GOOD_KEY in vm.log() or "wrong-key" in vm.log():
+        raise Failure("the key was shown")
+    vm.press("ctrl", "c")
+    vm.expect("claude was stopped")
+    vm.run("claude", "API key (hidden")
+    vm.type("\n")
+    vm.expect("claude ended")
+    vm.run("echo back in the shell", "back in the shell")
+
+
+@service_test("chatgpt", "api.openai.com", key=GOOD_KEY)
+def chatgpt(vm):
+    vm.wait_for_desktop()
+    vm.type("chatgpt\n")
+    vm.expect("ChatGPT on CLOS")
+    vm.expect("\n> ", 10)
+    ask(vm, "hola", "¡Hola! Soy un servidor de prueba.")
+    ask(vm, "count", "This request has 3 messages.")
+    path, headers, body = vm.service.requests[-1]
+    if path != "/v1/responses" or body["store"] or body["input"][2]["role"] != "assistant":
+        raise Failure(f"unexpected request: {path} {body}")
+
+
+@service_test("fetch", "page.example")
+def fetch(vm):
+    vm.wait_for_desktop()
+    vm.run("fetch page.example/a?b=1", "page.example answered 200", "Test page", "Caf", "& caña")
+    vm.run("fetch other.example", "It did not work", "ended with code 1")
+    vm.run("fetch 10.0.2.2", "It did not work", "ended with code 1")
+    path, headers, _ = vm.service.requests[0]
+    if path != "/a?b=1" or headers["Host"] != "page.example":
+        raise Failure(f"unexpected request: {path} {headers}")
+
+
+@boot_test("network", cmdline="clos.mirror", **NETWORK)
+def network(vm):
+    vm.expect("secure sources: virtio", BOOT_TIMEOUT)
+    vm.expect("[ ok ] Starting the network")
+    vm.wait_for_desktop()
+    vm.expect("address 10.0.2.15")
+    vm.run("net", "virtio", "10.0.2.15/24", "10.0.2.2", "10.0.2.3")
+    vm.run("services", "running  Network")
+    vm.run("lookup 10.0.2.2", "not the name of a server")
+    vm.run("run probe network", "3 of 3 attempts were denied.")
+    vm.run("audit", "probe: use the network", "probe: use credentials")
+
+
+@boot_test("network-missing", cmdline="clos.mirror clos.start=claude", uefi=False)
+def network_missing(vm):
+    vm.expect("[warn] Starting the network: no network card", BOOT_TIMEOUT)
+    vm.expect("API key (hidden", BOOT_TIMEOUT)
+    vm.type("some-key\n")
+    vm.expect("\n> ")
+    ask(vm, "hola", "this machine has no network connection")
+    vm.type("/exit\n")
+    vm.run("net", "no network card")
+
+
+@boot_test("randomness-missing", cmdline="clos.mirror", uefi=False, nic=NETWORK["nic"])
+def randomness_missing(vm):
+    vm.expect("secure sources: none", BOOT_TIMEOUT)
+    vm.expect("[warn] Starting the network: no secure source of randomness")
+    vm.wait_for_desktop()
+
+
 @boot_test("commands-uefi", cmdline="clos.mirror")
 def commands(vm):
     vm.expect("[ ok ] Testing memory", BOOT_TIMEOUT)
@@ -205,7 +355,7 @@ def commands(vm):
             raise Failure(f"boot step did not succeed: {step}")
     time.sleep(0.5)
     vm.screenshot("desktop-dark")
-    vm.run("version", "CLOS 0.2.0")
+    vm.run("version", "CLOS 0.3.0")
     vm.run("info", "Firmware", "UEFI", "Limine", "1280", "PS/2")
     vm.run("memory", "Physical", "MiB in total", "usable")
     vm.run("uptime", " s")
@@ -229,7 +379,7 @@ def commands(vm):
 def editing(vm):
     vm.wait_for_desktop()
     vm.type("vers\t\n")
-    vm.expect("version \nCLOS 0.2.0")
+    vm.expect("version \nCLOS 0.3.0")
     vm.type("eco one")
     for _ in range(5):
         vm.press("left")
@@ -238,7 +388,7 @@ def editing(vm):
     vm.press("up")
     vm.press("up")
     vm.press("ret")
-    vm.expect("version \nCLOS 0.2.0")
+    vm.expect("version \nCLOS 0.3.0")
     vm.type("discarded")
     vm.press("ctrl", "c")
     vm.run("echo kept", "kept")
@@ -430,7 +580,7 @@ def probe(vm, arguments, *expected):
 def programs(vm):
     vm.wait_for_desktop()
     vm.run("ls /programs", "hello", "read-only", "probe", "read-only")
-    vm.run("run hello", "Hello from user mode!", "in ring 3", "CLOS 0.2.0", "pages in use")
+    vm.run("run hello", "Hello from user mode!", "in ring 3", "CLOS 0.3.0", "pages in use")
     pages = pages_in_use(vm)
     vm.run("run hello one  two", "You said: one two", "pages in use")
     vm.run("run probe", "Usage", "read kernel memory", "pages in use")
@@ -597,7 +747,7 @@ def damage_programs(directory):
         "huge": changed(first_header + 40, 1 << 40, 8),
         "writable": changed(first_header + 4, 7, 4),
         "start": changed(24, KERNEL, 8),
-        "large": good + bytes(64 * 1024),
+        "large": good + bytes(4 * 1024 * 1024),
     }.items():
         (directory / name).write_bytes(content)
 
@@ -651,12 +801,23 @@ fault_test("stack-overflow", "Kernel stack overflow")
 fault_test("invalid-opcode", "invalid opcode (vector 6)")
 
 
-def run_test(name, kernel, programs, screenshots):
+def run_test(name, kernel, programs, test_programs, certificates, screenshots):
     function, cmdline, resolution, uefi, prepare, options = TESTS[name]
+    trusted, key = SERVICES.get(name, (False, None))
+    service = Service(certificates) if name in SERVICES else None
+    if service:
+        cmdline = cmdline.replace("@PORT@", str(service.port))
+    if trusted:
+        programs = test_programs
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="clos-") as directory:
         directory = pathlib.Path(directory)
         iso = directory / "clos.iso"
+        if key:
+            (directory / "key").write_text(key + "\n")
+            field = "openai-key" if name == "chatgpt" else "anthropic-key"
+            file = f"name=opt/org.clos/{field},file={directory / 'key'}"
+            options = {**options, "-fw_cfg": file}
         if prepare:
             programs = shutil.copytree(programs, directory / "programs")
             prepare(programs)
@@ -666,6 +827,7 @@ def run_test(name, kernel, programs, screenshots):
             check=True, stdout=subprocess.DEVNULL,
         )  # fmt: skip
         vm = Machine(directory, iso, screenshots, name, uefi, options)
+        vm.service = service
         problem = None
         try:
             function(vm)
@@ -681,6 +843,8 @@ def run_test(name, kernel, programs, screenshots):
                 except (Failure, OSError):
                     pass
             vm.stop()
+            if service:
+                service.stop()
         return problem, time.monotonic() - start
 
 
@@ -688,6 +852,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("kernel", type=pathlib.Path)
     parser.add_argument("programs", type=pathlib.Path)
+    parser.add_argument("test_programs", type=pathlib.Path)
+    parser.add_argument("certificates", type=pathlib.Path)
     parser.add_argument("--only", action="append", choices=TESTS, metavar="NAME")
     parser.add_argument("--screenshots", type=pathlib.Path)
     # Every virtual machine keeps about one processor busy.
@@ -708,6 +874,8 @@ def main():
                 name,
                 arguments.kernel.resolve(),
                 arguments.programs.resolve(),
+                arguments.test_programs.resolve(),
+                arguments.certificates.resolve(),
                 screenshots,
             ): name
             for name in names

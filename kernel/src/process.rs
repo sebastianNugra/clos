@@ -3,6 +3,7 @@
 use core::fmt;
 
 use clos_core::elf::{self, ElfError};
+use clos_core::grants::grants;
 use clos_core::paging::{Access, MapError};
 use clos_core::program::{Launch, MAX_ARGUMENT, STACK_SIZE, STACK_TOP};
 use clos_core::syscall::{Handler, Next, Request, Services};
@@ -84,7 +85,7 @@ impl Process {
             ),
             memory,
             stack: KernelStack::new().ok_or(LoadError::NoKernelStack)?,
-            handler: Handler::default(),
+            handler: Handler::new(grants(&launch.name, &launch.argument)),
         })
     }
 
@@ -100,14 +101,14 @@ impl Process {
         unsafe { user::run(&mut self.context, self.memory.tables(), &self.stack) }
     }
 
-    /// Handles a system call. Returns the exit code if it was the last one.
-    pub fn answer(&mut self, request: Request, services: &mut dyn Services) -> Option<u8> {
-        match self.handler.handle(request, &mut self.memory, services) {
-            Next::Continue(result) => {
-                self.context.set_result(result);
-                None
-            }
-            Next::Exit(code) => Some(code),
+    /// Handles a system call and says how the program goes on. After
+    /// [`Next::Wait`], the same request has to be handled again before the
+    /// program can run.
+    pub fn answer(&mut self, request: Request, services: &mut dyn Services) -> Next {
+        let next = self.handler.handle(request, &mut self.memory, services);
+        if let Next::Continue(result) = next {
+            self.context.set_result(result);
         }
+        next
     }
 }

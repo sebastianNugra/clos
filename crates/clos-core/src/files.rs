@@ -5,7 +5,7 @@ use alloc::format;
 use crate::ramfs::RamFs;
 use crate::vfs::{FileSystem, FsError, Path};
 
-const STORAGE_CAPACITY: usize = 4 * 1024 * 1024;
+const STORAGE_CAPACITY: usize = 16 * 1024 * 1024;
 
 /// Where the programs of the ISO are. Nothing else can be run.
 pub const PROGRAMS: &str = "/programs";

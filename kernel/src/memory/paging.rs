@@ -17,6 +17,7 @@ use x86_64::registers::control::{Cr3, Cr3Flags, Cr4, Cr4Flags};
 use x86_64::registers::model_specific::{Efer, EferFlags};
 use x86_64::structures::paging::PhysFrame;
 
+use super::device;
 use super::{frames, physical_to_virtual, stack};
 use crate::arch::entry;
 use crate::boot::{self, limine::MemoryKind};
@@ -119,6 +120,7 @@ pub unsafe fn init() -> Result<(), PagingError> {
     map_image(&active(), &tables)?;
     map_physical_memory(&tables)?;
     tables.reserve(&mut DirectMap, stack::BASE, stack::SIZE)?;
+    tables.reserve(&mut DirectMap, device::BASE, device::SIZE)?;
     // SAFETY: the new tables contain the running code, its stack, the direct map
     // at the same address as before and every device that the kernel uses.
     unsafe { activate(tables) };
@@ -219,6 +221,18 @@ pub fn map_kernel_page(address: u64, physical: u64) -> Result<(), MapError> {
         PAGE_SIZE,
         Access::WRITE,
         Cache::WriteBack,
+    )
+}
+
+/// Maps registers of a device for the kernel. They stay mapped for good.
+pub fn map_device_page(address: u64, physical: u64) -> Result<(), MapError> {
+    kernel().map(
+        &mut DirectMap,
+        address,
+        physical,
+        PAGE_SIZE,
+        Access::WRITE,
+        Cache::Uncached,
     )
 }
 

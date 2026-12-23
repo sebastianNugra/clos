@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use crate::vfs::{DirectoryEntry, FileSystem, FsError, Metadata, NodeKind, Path, Usage};
 
-pub const MAX_FILE_SIZE: usize = 64 * 1024;
+pub const MAX_FILE_SIZE: usize = 4 * 1024 * 1024;
 /// Memory charged for each file and directory besides its content, so that
 /// empty ones cannot use up the heap either.
 const NODE_COST: usize = 256;

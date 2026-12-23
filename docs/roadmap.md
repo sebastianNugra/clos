@@ -2,12 +2,12 @@
 
 None of this exists yet. The order matters: each step needs the one before it.
 
-## 1. User mode
+## 1. Several programs
 
-Page tables managed by CLOS, system calls, a scheduler and an ELF loader. This is
-the recommended next milestone, because every other promise about security or
-applications depends on it. The shell would be the first program to move out of
-the kernel. It needs the APIC timer in place of the PIC.
+Version 0.2 runs one isolated program at a time. The next step is a scheduler that
+switches between several, which needs the APIC timer in place of the PIC, a saved
+floating point state, and system calls to read files and keys. Then the shell can
+move out of the kernel, and the desktop after it.
 
 ## 2. Permanent storage
 

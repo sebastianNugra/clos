@@ -38,17 +38,41 @@ several at once, presses keys through QEMU's monitor and reads the serial log.
 Screenshots go to `build/screenshots`.
 
 ```sh
-python3 tests/boot_tests.py <kernel> --only reboot
+python3 tests/boot_tests.py <kernel> build/programs --only reboot
 ```
 
 They use words on the kernel command line, which are also handy by hand. The
-third argument of `scripts/make-iso.sh` sets it:
+fourth argument of `scripts/make-iso.sh` sets it:
 
 | Word | Effect |
 | --- | --- |
 | `clos.keyboard=<layout>` | Layout to start with: `us`, the default of the kernel, or `latam`, the default of the Makefile |
 | `clos.mirror` | Copies the terminal, including what is typed, to the serial log |
-| `clos.test=<fault>` | Provokes a fault once the desktop is ready: `panic`, `page-fault`, `write-code`, `execute-data`, `stack-overflow` or `invalid-opcode` |
+| `clos.test=<fault>` | Provokes a fault once the desktop is ready: `panic`, `page-fault`, `write-code`, `write-code-alias`, `execute-data`, `stack-overflow` or `invalid-opcode` |
+
+## Programs
+
+A program is a file in `programs/src/bin`. It uses `clos_programs` instead of the
+standard library:
+
+```rust
+#![no_std]
+#![no_main]
+
+clos_programs::entry!(main);
+
+fn main(argument: &str) -> u8 {
+    clos_programs::println!("You said: {argument}");
+    0
+}
+```
+
+Add its name to `programs/Cargo.toml` and to `PROGRAM_NAMES` in the `Makefile`. It
+can take up to 64 KiB as a file and 4 MiB in memory.
+
+A new system call starts in `crates/clos-abi`. The compiler then asks for the
+capability it needs and for its implementation in `clos-core/src/syscall.rs`. Add
+what could go wrong with its arguments to `programs/src/bin/probe.rs`.
 
 ## Debugging
 
@@ -60,7 +84,7 @@ gdb <kernel> -ex 'target remote :1234' -ex 'hbreak kernel_main' -ex continue
 ```
 
 To find the line behind a crash screen, pass its `rip` value to
-`addr2line -e <kernel>`.
+`addr2line -e <kernel>`. The serial log has the `rip` of programs that crash.
 
 ## Conventions
 

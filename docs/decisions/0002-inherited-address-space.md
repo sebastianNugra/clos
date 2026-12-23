@@ -1,5 +1,7 @@
 # 2. Keep the bootloader's address space
 
+**Status.** Replaced by [decision 5](0005-own-page-tables.md) in version 0.2.
+
 **Context.** Limine leaves working page tables: the kernel with the permissions of
 each segment, and physical memory in a direct map that is writable and
 executable.

@@ -9,4 +9,5 @@ anything else by returning an effect.
 
 **Consequences.** There is no protection by the CPU between the shell and the
 kernel. The narrow interface between them, the `System` trait and the `Effect`
-type, is where system calls can go later.
+type, is where system calls can go later. Version 0.2 has processes and system
+calls, but the shell needs more of them, for files and keys, before it can move.

@@ -19,7 +19,7 @@ kernel contains glyphs rasterised from them.
 
 ## Libraries in the kernel
 
-All of them are available under the MIT license, reproduced below.
+The programs only contain the first entry, without `alloc`. All of them are available under the MIT license, reproduced below.
 
 | Library | Copyright |
 | --- | --- |

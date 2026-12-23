@@ -35,6 +35,9 @@ cp "$limine/LICENSE" "$root/licenses/Limine.txt"
 cp "$limine/3RDPARTY.md" "$root/licenses/Limine-third-party.md"
 cp crates/clos-ui/assets/OFL-*.txt "$root/licenses/"
 
+# File modes depend on where the project is stored, for example under WSL.
+chmod -R u=rwX,go=rX "$root"
+find "$root" -type f -exec chmod 644 {} +
 find "$root" -exec touch --no-dereference --date="@$SOURCE_DATE_EPOCH" {} +
 
 mkdir -p "$(dirname "$output")"

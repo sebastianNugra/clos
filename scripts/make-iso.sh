@@ -1,0 +1,39 @@
+#!/bin/sh
+# Builds a hybrid BIOS/UEFI ISO: make-iso.sh <kernel> <output.iso> [cmdline]
+set -eu
+
+kernel=$1
+output=$2
+cmdline=${3:-}
+
+cd "$(dirname "$0")/.."
+limine=build/limine
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+
+mkdir -p "$root/boot/limine" "$root/EFI/BOOT" "$root/licenses"
+cp "$kernel" "$root/boot/clos-kernel"
+sed "s|@CMDLINE@|$cmdline|" boot/limine.conf > "$root/boot/limine/limine.conf"
+cp "$limine/limine-bios.sys" "$limine/limine-bios-cd.bin" "$limine/limine-uefi-cd.bin" \
+    "$root/boot/limine/"
+cp "$limine/BOOTX64.EFI" "$root/EFI/BOOT/"
+
+# The licenses of everything the ISO redistributes in binary form.
+cp LICENSE "$root/licenses/CLOS.txt"
+cp THIRD_PARTY.md "$root/licenses/"
+cp "$limine/LICENSE" "$root/licenses/Limine.txt"
+cp "$limine/3RDPARTY.md" "$root/licenses/Limine-third-party.md"
+cp crates/clos-ui/assets/OFL-*.txt "$root/licenses/"
+
+mkdir -p "$(dirname "$output")"
+rm -f "$output"
+log="$root.log"
+trap 'rm -rf "$root" "$log"' EXIT
+xorriso -as mkisofs -quiet -R -r -J -V CLOS \
+    -b boot/limine/limine-bios-cd.bin \
+    -no-emul-boot -boot-load-size 4 -boot-info-table -hfsplus \
+    -apm-block-size 2048 --efi-boot boot/limine/limine-uefi-cd.bin \
+    -efi-boot-part --efi-boot-image --protective-msdos-label \
+    "$root" -o "$output" > "$log" 2>&1 || { cat "$log" >&2; exit 1; }
+"$limine/limine" bios-install "$output" > "$log" 2>&1 || { cat "$log" >&2; exit 1; }
+echo "Created $output"

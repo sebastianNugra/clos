@@ -1,0 +1,22 @@
+[package]
+name = "clos-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "clos-kernel"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+clos-core = { path = "../crates/clos-core" }
+linked_list_allocator = { version = "=0.10.6", default-features = false }
+pc-keyboard = "=0.9.0"
+pic8259 = { version = "=0.11.0", default-features = false, features = ["stable"] }
+spin = { version = "=0.12.3", default-features = false, features = ["mutex", "spin_mutex", "once"] }
+uart_16550 = "=0.10.0"
+x86_64 = { version = "=0.15.5", default-features = false, features = ["instructions"] }
